@@ -25,10 +25,10 @@
 #include <iomanip>
 #include <sstream>
 
+#include <nucleus/array.h>
 #include <nucleus/device.h>
 #include <nucleus/stream.h>
 #include <nucleus/runtime.h>
-#include <nucleus/array_1d.h>
 #include <nucleus/allocator.h>
 #include <nucleus/scoped_timer.h>
 
@@ -48,15 +48,15 @@ template<typename Type> std::string to_string_aligned(Type value, int align)
 int main()
 {
 	auto device = ns::Runtime::device(0);
-	auto hostAlloc = std::make_shared<ns::HostAllocator>();
-	auto devAlloc = device->defaultAllocator();
+	auto host_alloc = std::make_shared<ns::HostAllocator>();
+	auto dev_alloc = device->default_allocator();
 
 	size_t samples = 10;
 	size_t count = 1024 * 1024 * 128;
 
 	ns::Stream			stream(device);
-	ns::Array<int>		global(devAlloc, count);
-	ns::Array<int>		pinned(hostAlloc, count);
+	ns::Array<int>		global(dev_alloc, count);
+	ns::Array<int>		pinned(host_alloc, count);
 	std::vector<int>	pageable(count);
 
 	printf("\n | bytes | pageable <--> global | pinned <--> global | pinned <--> pageable |\n");
@@ -78,31 +78,49 @@ int main()
 		constexpr size_t ratio = 1000000000;
 
 		{
-			ns::ScopedTimer timer(stream, [=](std::chrono::nanoseconds ns) { printf("    %s us |", to_string_aligned(size_t(ns.count() * 1e-3 * ratio) / (2 * ratio * samples), 14).c_str()); });
-
-			for (int i = 0; i < samples; i++)
+			std::future<std::chrono::nanoseconds> elapsed;
 			{
-				stream.memcpy(pageable.data(), global.data(), test_count);
-				stream.memcpy(global.data(), pageable.data(), test_count);
+				ns::ScopedTimer timer(stream);
+
+				for (int i = 0; i < samples; i++)
+				{
+					stream.memcpy(pageable.data(), global.data(), test_count);
+					stream.memcpy(global.data(), pageable.data(), test_count);
+				}
+
+				elapsed = timer.get_future();
 			}
+			printf("    %s us |", to_string_aligned(size_t(elapsed.get().count() * 1e-3 * ratio) / (2 * ratio * samples), 14).c_str());
 		}
 		{
-			ns::ScopedTimer timer(stream, [=](std::chrono::nanoseconds ns) { printf("    %s us |", to_string_aligned(size_t(ns.count() * 1e-3 * ratio) / (2 * ratio * samples), 12).c_str()); });
-
-			for (int i = 0; i < samples; i++)
+			std::future<std::chrono::nanoseconds> elapsed;
 			{
-				stream.memcpy(pinned.data(), global.data(), test_count);
-				stream.memcpy(global.data(), pinned.data(), test_count);
+				ns::ScopedTimer timer(stream);
+
+				for (int i = 0; i < samples; i++)
+				{
+					stream.memcpy(pinned.data(), global.data(), test_count);
+					stream.memcpy(global.data(), pinned.data(), test_count);
+				}
+
+				elapsed = timer.get_future();
 			}
+			printf("    %s us |", to_string_aligned(size_t(elapsed.get().count() * 1e-3 * ratio) / (2 * ratio * samples), 12).c_str());
 		}
 		{
-			ns::ScopedTimer timer(stream, [=](std::chrono::nanoseconds ns) { printf("    %s us |\n", to_string_aligned(size_t(ns.count() * 1e-3 * ratio) / (2 * ratio * samples), 14).c_str()); });
-
-			for (int i = 0; i < samples; i++)
+			std::future<std::chrono::nanoseconds> elapsed;
 			{
-				stream.memcpy(pageable.data(), pinned.data(), test_count);
-				stream.memcpy(pinned.data(), pageable.data(), test_count);
+				ns::ScopedTimer timer(stream);
+
+				for (int i = 0; i < samples; i++)
+				{
+					stream.memcpy(pageable.data(), pinned.data(), test_count);
+					stream.memcpy(pinned.data(), pageable.data(), test_count);
+				}
+
+				elapsed = timer.get_future();
 			}
+			printf("    %s us |\n", to_string_aligned(size_t(elapsed.get().count() * 1e-3 * ratio) / (2 * ratio * samples), 14).c_str());
 		}
 	}
 

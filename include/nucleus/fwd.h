@@ -50,13 +50,14 @@ namespace NS_NAMESPACE
 	class Stream;
 	class Device;
 	class Runtime;
+	class EventRef;
 	class Allocator;
 	class TimedEvent;
 	class ScopedTimer;
 	class ScratchArena;
 	class HostAllocator;
 	class DeviceAllocator;
-	using Error_t = int;
+	using ErrorCode = int;
 
 	struct Extent;
 	struct Version;

@@ -58,12 +58,12 @@ namespace NS_NAMESPACE::dev
 			constexpr SpanBase() noexcept = default;
 			
 			//!	@brief		Constructor for a span with a fixed extent.
-			NS_CUDA_CALLABLE constexpr SpanBase(Type * data, size_t = Extent) noexcept : m_data(data) {}
+			NS_CUDA_CALLABLE constexpr SpanBase(Type * data, size_t = Extent) noexcept : data_(data) {}
 
 			//!	@brief		Constant size of the span, which is equal to `Extent`.
-			static constexpr size_t m_size = Extent;
+			static constexpr size_t size_ = Extent;
 
-			Type *	m_data{ nullptr };
+			Type *	data_{ nullptr };
 		};
 
 
@@ -74,10 +74,10 @@ namespace NS_NAMESPACE::dev
 			constexpr SpanBase() noexcept = default;
 			
 			//!	@brief		Constructor for a span with a dynamic extent.
-			NS_CUDA_CALLABLE constexpr SpanBase(Type * data, size_t size) noexcept : m_data(data), m_size(size) {}
+			NS_CUDA_CALLABLE constexpr SpanBase(Type * data, size_t size) noexcept : data_(data), size_(size) {}
 			
-			Type *	m_data{ nullptr };
-			size_t	m_size{ 0 };
+			Type *	data_{ nullptr };
+			size_t	size_{ 0 };
 		};
 	}
 
@@ -133,18 +133,16 @@ namespace NS_NAMESPACE::dev
 		constexpr Span() noexcept requires(is_dynamic_extent || Extent == 0) = default;
 
 		//!	@brief		Constructor for a span with a pointer and size.
-		NS_CUDA_CALLABLE explicit Span(const Type * data, size_t size) noexcept requires(is_dynamic_extent) : _Base(data, size) {}
+		NS_CUDA_CALLABLE explicit Span(const Type * data, size_t size) noexcept : _Base(data, size) { NS_ASSERT(is_dynamic_extent || Extent == size); }
 
 		//!	@brief		Constructor for a span with a fixed array.
-		template<size_t N> NS_CUDA_CALLABLE Span(const Type (&data)[N]) noexcept requires(is_dynamic_extent || Extent == N) : _Base(data, N) {}
+		template<size_t N> NS_CUDA_CALLABLE constexpr Span(const Type (&data)[N]) noexcept requires(is_dynamic_extent || Extent == N) : _Base(data, N) {}
 
 		//!	@brief		Constructor for a span from another span.
 		template<size_t N> NS_CUDA_CALLABLE constexpr Span(const Span<const Type, N> & rhs) noexcept requires(is_dynamic_extent) : _Base(rhs.data(), rhs.size()) {}
 
-	protected:
-
-		//!	@brief		Constructor for a span with fixed extent from a pointer (for `_as_bytes()`).
-		NS_CUDA_CALLABLE explicit Span(const Type * data) noexcept requires(!is_dynamic_extent && std::is_same_v<Type, byte>) : _Base(data) {}
+		//!	@brief		Constructs a span from an array.
+		explicit(!is_dynamic_extent) Span(const Array<Type> & arr) noexcept : _Base(arr.data(), arr.size()) { NS_ASSERT(is_dynamic_extent || Extent == arr.size()); }
 
 	public:
 
@@ -155,28 +153,28 @@ namespace NS_NAMESPACE::dev
 			if constexpr (is_dynamic_extent)
 				return Span<const byte, dynamic_extent>(reinterpret_cast<const byte*>(data()), size_bytes());
 			else
-				return Span<const byte, size_bytes()>(reinterpret_cast<const byte*>(data()));
+				return Span<const byte, size_bytes()>(reinterpret_cast<const byte*>(data()), size_bytes());
 		}
 
 	public: // Observers.
 
 		//!	@brief		Returns a const pointer to the underlying data.
-		NS_CUDA_CALLABLE constexpr const_pointer data() const noexcept { return _Base::m_data; }
+		NS_CUDA_CALLABLE constexpr const_pointer data() const noexcept { return _Base::data_; }
 
 		//!	@brief		Checks if the span is empty.
-		NS_CUDA_CALLABLE constexpr bool empty() const noexcept { return _Base::m_data == nullptr; }
+		NS_CUDA_CALLABLE constexpr bool empty() const noexcept { return _Base::data_ == nullptr; }
 
 		//!	@brief		Returns the number of elements in the span.
-		NS_CUDA_CALLABLE constexpr size_type size() const noexcept requires(is_dynamic_extent) { return _Base::m_size; }
+		NS_CUDA_CALLABLE constexpr size_type size() const noexcept requires(is_dynamic_extent) { return _Base::size_; }
 
 		//!	@brief		Returns the size of the span in bytes.
 		NS_CUDA_CALLABLE constexpr size_type size_bytes() const noexcept requires(is_dynamic_extent) { return size() * sizeof(Type); }
 
 		//!	@brief		Returns the number of elements in the span (static for fixed extent).
-		static constexpr size_type size_bytes() noexcept requires(!is_dynamic_extent) { return _Base::m_size * sizeof(Type); }
+		static constexpr size_type size_bytes() noexcept requires(!is_dynamic_extent) { return _Base::size_ * sizeof(Type); }
 
 		//!	@brief		Returns the number of elements in the span (static for fixed extent).
-		static constexpr size_type size() noexcept requires(!is_dynamic_extent) { return _Base::m_size; }
+		static constexpr size_type size() noexcept requires(!is_dynamic_extent) { return _Base::size_; }
 
 	public: // Iterators.
 
@@ -199,7 +197,7 @@ namespace NS_NAMESPACE::dev
 		{
 			NS_ASSERT(index < size()/* index out of range */);
 
-			return _Base::m_data[index];
+			return _Base::data_[index];
 		}
 
 		//!	@brief		Returns a const reference to the first element.
@@ -207,7 +205,7 @@ namespace NS_NAMESPACE::dev
 		{
 			NS_ASSERT(!empty()/* front() called on empty span */);
 
-			return _Base::m_data[0];
+			return _Base::data_[0];
 		}
 
 		//!	@brief		Returns a const reference to the last element.
@@ -215,7 +213,7 @@ namespace NS_NAMESPACE::dev
 		{
 			NS_ASSERT(!empty()/* back() called on empty span */);
 
-			return _Base::m_data[size() - 1];
+			return _Base::data_[size() - 1];
 		}
 
 	public: // Subviews.
@@ -271,6 +269,14 @@ namespace NS_NAMESPACE::dev
 	 *	@note		Inherits from `Span<const Type, Extent>` so mutable spans can be
 	 *				implicitly converted to const views and used for template argument
 	 *				deduction; see the `Span<const T, Extent>` documentation above.
+	 *	@note		This design assumes writable GPU storage, such as memory allocated
+	 *				by `cudaMalloc`. The const base restricts access through the view;
+	 *				it does not make the underlying allocation const. The `const_cast`
+	 *				in `data()` therefore only restores mutable access to writable storage.
+	 *	@warning	The writable-storage requirement must also hold after rebinding the
+	 *				inherited base through a `Span<const Type, Extent>&` reference. This
+	 *				is not enforced by the type system: do not rebind that base to truly
+	 *				const objects or read-only device memory and then write through this span.
 	 */
 	template<typename Type, size_t Extent> class Span : public Span<const Type, Extent>
 	{
@@ -295,19 +301,17 @@ namespace NS_NAMESPACE::dev
 		//! @brief		Dynamic initialization is not supported for a `__constant__` variable
 		constexpr Span() noexcept requires(is_dynamic_extent || Extent == 0) = default;
 
-		//!	@brief		Constructor for a span with a pointer and size.
-		NS_CUDA_CALLABLE explicit Span(Type * data, size_t size) noexcept requires(is_dynamic_extent) : _ConstBase(data, size) {}
-
 		//!	@brief		Constructor for a span with a fixed array.
 		template<size_t N> NS_CUDA_CALLABLE Span(Type (&data)[N]) noexcept requires(is_dynamic_extent || Extent == N) : _ConstBase(data) {}
 
 		//!	@brief		Constructor for a span from another span.
 		template<size_t N> NS_CUDA_CALLABLE constexpr Span(const Span<Type, N> & rhs) noexcept requires(is_dynamic_extent) : _ConstBase(rhs) {}
 
-	private:
+		//!	@brief		Constructor for a span with a pointer and size.
+		NS_CUDA_CALLABLE explicit Span(Type * data, size_t size) noexcept : _ConstBase(data, size) { NS_ASSERT(is_dynamic_extent || Extent == size); }
 
-		//!	@brief		Constructor for a span with fixed extent from a pointer (for `_as_writable_bytes()`).
-		NS_CUDA_CALLABLE explicit Span(Type * data) noexcept requires(!is_dynamic_extent && std::is_same_v<Type, byte>) : _ConstBase(data) {}
+		//!	@brief		Constructs a span from an array.
+		explicit(!is_dynamic_extent) Span(Array<Type> & arr) noexcept : _ConstBase(arr.data(), arr.size()) { NS_ASSERT(is_dynamic_extent || Extent == arr.size()); }
 
 	public:
 
@@ -315,10 +319,10 @@ namespace NS_NAMESPACE::dev
 		//! @note		This is a protected member function, and should be called through the `as_writable_bytes()` free function.
 		NS_CUDA_CALLABLE constexpr auto _as_writable_bytes() noexcept requires (!std::is_volatile_v<Type>)
 		{
-			if constexpr (is_dynamic_extent)
-				return Span<byte, dynamic_extent>(reinterpret_cast<byte*>(data()), _ConstBase::size_bytes());
+			if constexpr (!is_dynamic_extent)
+				return Span<byte, _ConstBase::size_bytes()>(reinterpret_cast<byte*>(data()), _ConstBase::size_bytes());
 			else
-				return Span<byte, _ConstBase::size_bytes()>(reinterpret_cast<byte*>(data()));
+				return Span<byte, dynamic_extent>(reinterpret_cast<byte*>(data()), _ConstBase::size_bytes());
 		}
 
 	public: //!	Iterators.

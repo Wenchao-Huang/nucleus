@@ -33,77 +33,87 @@ NS_USING_NAMESPACE
 
 Runtime::Runtime()
 {
-	cudaGetLastError();
+	int driver_version = 0;
+
+	cudaError_t err = cudaDriverGetVersion(&driver_version);
+
+	if (err != cudaSuccess)		throw static_cast<ErrorCode>(err);
+
+	driver_version_.major = driver_version / 1000;
+	driver_version_.minor = (driver_version % 1000) / 10;
+
+	NS_INFO_LOG("CUDA driver version: %d.%d", driver_version_.major, driver_version_.minor);
 
 	//////////////////////////////////////////////////////////////////////
 
-	int driverVersion = 0;
+	int runtime_version = 0;
 
-	cudaDriverGetVersion(&driverVersion);
+	err = cudaRuntimeGetVersion(&runtime_version);
 
-	m_driverVersion.major = driverVersion / 1000;
-	m_driverVersion.minor = (driverVersion % 1000) / 10;
+	if (err != cudaSuccess)		throw static_cast<ErrorCode>(err);
 
-	NS_INFO_LOG("CUDA driver version: %d.%d", m_driverVersion.major, m_driverVersion.minor);
+	runtime_version_.major = runtime_version / 1000;
+	runtime_version_.minor = (runtime_version % 1000) / 10;
 
-	//////////////////////////////////////////////////////////////////////
-
-	int runtimeVersion = 0;
-
-	cudaRuntimeGetVersion(&runtimeVersion);
-
-	m_runtimeVersion.major = runtimeVersion / 1000;
-	m_runtimeVersion.minor = (runtimeVersion % 1000) / 10;
-
-	NS_INFO_LOG("CUDA runtime version: %d.%d", m_runtimeVersion.major, m_runtimeVersion.minor);
+	NS_INFO_LOG("CUDA runtime version: %d.%d", runtime_version_.major, runtime_version_.minor);
 
 	//////////////////////////////////////////////////////////////////////
 
-	cudaGetLastError();
+	int device_count = 0;
 
-	int deviceCount = 0;
+	err = cudaGetDeviceCount(&device_count);
 
-	auto err = cudaGetDeviceCount(&deviceCount);
-
-	m_cudaDevices.resize(deviceCount, nullptr);
+	if (err != cudaSuccess && err != cudaErrorNoDevice)	throw static_cast<ErrorCode>(err);
 
 	NS_INFO_LOG_IF(err == cudaErrorNoDevice, "No CUDA-capable devices were detected.");
 
 	//////////////////////////////////////////////////////////////////////
 
-	for (int i = 0; i < deviceCount; i++)
+	try
 	{
-		cudaDeviceProp devProp = {};
-
-		cudaGetDeviceProperties(reinterpret_cast<cudaDeviceProp*>(&devProp), i);
-
-		NS_INFO_LOG("CUDA device(%d): %s, compute capability: %d.%d", i, devProp.name, devProp.major, devProp.minor);
-
-		m_cudaDevices[i] = new Device(i, devProp);
-
-		if (i == 0)
+		for (int i = 0; i < device_count; i++)
 		{
-			m_defaultAlloc = m_cudaDevices[0]->defaultAllocator();
+			cudaDeviceProp dev_prop = {};
+
+			err = cudaGetDeviceProperties(reinterpret_cast<cudaDeviceProp*>(&dev_prop), i);
+
+			if (err != cudaSuccess) throw static_cast<ErrorCode>(err);
+
+			NS_INFO_LOG("CUDA device(%d): %s, compute capability: %d.%d", i, dev_prop.name, dev_prop.major, dev_prop.minor);
+
+			cuda_devices_.emplace_back(new Device(i, dev_prop));
+
+			if (i == 0)
+			{
+				default_alloc_ = cuda_devices_[0]->default_allocator();
+			}
 		}
 	}
+	catch (...)
+	{
+		for (auto device : cuda_devices_)
+		{
+			delete device;
+		}
 
-	cudaGetLastError();
+		throw;
+	}
 }
 
 
-const char * Runtime::getErrorString(Error_t err) noexcept
+const char * Runtime::get_error_string(ErrorCode error) noexcept
 {
-	return cudaGetErrorString(static_cast<cudaError_t>(err));
+	return cudaGetErrorString(static_cast<cudaError_t>(error));
 }
 
 
-const char * Runtime::getErrorName(Error_t err) noexcept
+const char * Runtime::get_error_name(ErrorCode error) noexcept
 {
-	return cudaGetErrorName(static_cast<cudaError_t>(err));
+	return cudaGetErrorName(static_cast<cudaError_t>(error));
 }
 
 
-Error_t Runtime::getLastError() noexcept
+ErrorCode Runtime::get_last_error() noexcept
 {
 	return cudaGetLastError();
 }
@@ -111,10 +121,8 @@ Error_t Runtime::getLastError() noexcept
 
 Runtime::~Runtime()
 {
-	for (size_t i = 0; i < m_cudaDevices.size(); i++)
+	for (auto device : cuda_devices_)
 	{
-		delete m_cudaDevices[i];
+		delete device;
 	}
-
-	m_cudaDevices.clear();
 }

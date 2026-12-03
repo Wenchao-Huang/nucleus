@@ -1,4 +1,4 @@
-# Nucleus: C++ Bindings for CUDA Resources
+# Nucleus: Clear Resource and Execution Semantics for CUDA
 
 [![License](https://img.shields.io/github/license/WenchaoHuang/Nucleus)](LICENSE)
 [![Build (Linux)](https://github.com/WenchaoHuang/Nucleus/actions/workflows/build-linux.yml/badge.svg)](https://github.com/WenchaoHuang/Nucleus/actions/workflows/build-linux.yml)
@@ -11,15 +11,21 @@
 
 ## Overview
 
-Nucleus is an open-source C++ library that provides modern, type-safe abstractions over the CUDA Runtime API. It is designed to streamline heterogeneous computing by wrapping common CUDA resources — devices, streams, events, memory allocations, arrays, textures, surfaces, and CUDA graphs — in RAII-friendly C++ objects.
+Nucleus is an open-source C++20 library that gives CUDA programs clear resource and execution semantics, making GPU code easier to build, compose, and maintain.
+
+It provides typed memory, RAII ownership, and explicit execution through streams, events, and graphs over the CUDA Runtime API. These building blocks help you connect kernels into applications while keeping resource lifetimes, data movement, and synchronization visible in the code.
+
+The same ownership and execution contracts apply to CUDA code written by hand or with AI assistance. Nucleus makes those contracts easier to express and review; applications remain responsible for kernel correctness, execution dependencies, and performance validation.
 
 Key design goals:
 
-- **CUDA Header Isolation** — CUDA headers are contained within Nucleus; host-side translation units that include Nucleus headers do not need to include CUDA headers directly, reducing toolchain conflicts.
-- **Compile-Time Type Safety** — Typed device pointers (`dev::Ptr<T>`, `dev::Ptr2<T>`, `dev::Ptr3<T>`) and a compile-time `ptr_cast<>` utility catch type mismatches at compile time rather than at runtime.
-- **Runtime Memory Checking** — An optional bounds-checking and null-pointer-detection mechanism (enabled via the `NS_CUDA_MEMORY_CHECK` compile flag) helps catch memory errors during development.
-- **RAII Resource Management** — All CUDA objects (`Stream`, `Event`, `Buffer`, `Array`, `Texture`, `Surface`, `Graph`, …) follow RAII and are non-copyable, preventing resource leaks.
-- **Fluent Stream API** — Stream operations return `Stream&`, enabling readable method chaining and easy synchronization.
+- **Typed Interfaces** — Arrays, device pointers, and spans carry element types and dimensions across API boundaries. Non-owning views make kernel inputs explicit.
+- **Explicit Ownership** — RAII manages resource cleanup. Arrays own their allocations, views borrow storage, and images share their underlying CUDA allocation. Each resource type defines its ownership behavior.
+- **Visible Execution** — Streams, events, and graphs express submission order, dependencies, and completion. Fluent stream operations keep related launches, copies, and synchronization together.
+- **Reusable Building Blocks** — Allocators, scratch memory, and separate image storage and sampling objects support composition across workloads.
+- **Focused Headers** — Include individual host-side headers without directly including CUDA headers. Headers that define device code, such as `launch_utils.cuh`, belong in `.cu` files compiled by `nvcc`.
+
+See [Resource and Execution Contracts](#resource-and-execution-contracts) for the responsibilities that remain with the caller, and [Quick Start](#quick-start) for a complete allocation, launch, and readback example.
 
 For OptiX ray-tracing functionality, see the companion [Photon](https://github.com/WenchaoHuang/Photon) library.
 
@@ -41,7 +47,7 @@ For OptiX ray-tracing functionality, see the companion [Photon](https://github.c
 
 | Requirement | Minimum version |
 |---|---|
-| CUDA Toolkit | 11.0 |
+| CUDA Toolkit | 12.0 |
 | CMake | 3.18 |
 | C++ compiler | C++20 |
 
@@ -54,8 +60,33 @@ Nucleus is currently developed and tested on Linux and Windows (MSVC). Other pla
 ```bash
 git clone https://github.com/WenchaoHuang/Nucleus.git
 cd Nucleus
-cmake -B build -DNUCLEUS_BUILD_SHARED_LIB=ON
-cmake --build build
+cmake -S . -B build
+cmake --build build --config Release
+cmake --install build --config Release --prefix /path/to/nucleus/install
+```
+
+Use the installed package from another CMake project. The conditional check keeps this usage compatible with both an installed package and a source checkout added with `add_subdirectory`:
+
+```cmake
+if(NOT TARGET Nucleus::nucleus)
+	find_package(Nucleus CONFIG REQUIRED)
+endif()
+
+add_executable(my_app main.cpp)
+
+target_link_libraries(my_app PRIVATE Nucleus::nucleus)
+```
+
+When Nucleus is installed to a custom prefix, pass that prefix when configuring the consumer project:
+
+```bash
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/nucleus/install
+```
+
+Alternatively, point directly to the package configuration directory:
+
+```bash
+cmake -S . -B build -DNucleus_DIR=/path/to/nucleus/install/lib/cmake/Nucleus
 ```
 
 ### Option 2 — Embed as a Git submodule
@@ -69,7 +100,8 @@ Then in your project's `CMakeLists.txt`:
 
 ```cmake
 add_subdirectory(third_party/nucleus)
-target_link_libraries(my_app PRIVATE nucleus)
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE Nucleus::nucleus)
 ```
 
 ### CMake Options
@@ -92,13 +124,14 @@ cmake --build build
 
 ## Quick Start
 
-The include-all convenience header pulls in every Nucleus component:
+Include the individual headers for the resources you use (see [Project Structure](#project-structure) below):
 
 ```cpp
-#include <nucleus/nucleus.h>
+#include <nucleus/array.h>
+#include <nucleus/device.h>
+#include <nucleus/runtime.h>
+#include <nucleus/stream.h>
 ```
-
-Or include individual headers as needed (see [Project Structure](#project-structure) below).
 
 > **Note:** Headers that define CUDA device code (e.g. `launch_utils.cuh`) must be included only from `.cu` files compiled by `nvcc`.
 
@@ -106,16 +139,20 @@ Or include individual headers as needed (see [Project Structure](#project-struct
 
 ```cu
 // vector_add.cu  —  must be compiled with nvcc
+#include <vector>
 #include <nucleus/runtime.h>
-#include <nucleus/array_1d.h>
+#include <nucleus/array.h>
+#include <nucleus/device.h>
+#include <nucleus/device_span.h>
+#include <nucleus/stream.h>
 #include <nucleus/launch_utils.cuh>  // .cuh — only in .cu files
 
 // Kernel: element-wise addition
 // CUDA_for(i, count) expands to:
 //   const auto i = ns::tid(); if (i >= count) return;
-__global__ void add_kernel(dev::Ptr<int> out,
-						   dev::Ptr<const int> x,
-						   dev::Ptr<const int> y,
+__global__ void add_kernel(dev::Span<int> out,
+						   dev::Span<const int> x,
+						   dev::Span<const int> y,
 						   unsigned int count)
 {
 	CUDA_for(i, count);
@@ -124,12 +161,15 @@ __global__ void add_kernel(dev::Ptr<int> out,
 
 int main()
 {
+	if (ns::Runtime::devices().empty())
+		return 1;
+
 	const int count = 1 << 20;
 
 	// Obtain device, allocator, and default stream from the runtime singleton.
 	auto * device    = ns::Runtime::device(0);
-	auto   allocator = device->defaultAllocator();
-	auto & stream    = device->defaultStream();
+	auto   allocator = device->default_allocator();
+	auto & stream    = device->default_stream();
 
 	// Allocate typed device arrays (RAII — freed automatically).
 	ns::Array<int> A(allocator, count);
@@ -141,17 +181,19 @@ int main()
 	stream.fill(B.data(), 2, B.size());
 
 	// Launch the kernel — grid size is computed with ceil_div.
-	constexpr int blockSize = 256;
-	stream.launch(add_kernel, ns::ceil_div(count, blockSize), blockSize)(C, A, B, count);
+	constexpr int block_size = 256;
+	stream.launch(add_kernel, ns::ceil_div(count, block_size), block_size)(C, A, B, count);
 
 	// Copy result back to host and synchronize.
 	std::vector<int> host_result(count);
 	stream.memcpy(host_result.data(), C.data(), C.size());
 	stream.sync();
 
-	return 0;
+	return host_result.front() == 3 ? 0 : 1;
 }
 ```
+
+The fills, kernel, and copy are ordered on the same stream. The final `sync()` completes the copy before the host reads the result and before the arrays leave scope. Launching a kernel with a view does not transfer ownership of its storage.
 
 ### Using a Custom Allocator
 
@@ -164,8 +206,8 @@ public:
 	explicit MyPoolAllocator(ns::Device * device) : ns::DeviceAllocator(device) {}
 
 protected:
-	void * doAllocateMemory(size_t bytes) override { /* pool logic */ }
-	void   doDeallocateMemory(void * ptr)  override { /* pool logic */ }
+	void * do_allocate_memory(size_t bytes) override { /* pool logic */ }
+	void   do_deallocate_memory(void * ptr)  override { /* pool logic */ }
 };
 
 auto myAlloc = std::make_shared<MyPoolAllocator>(device);
@@ -179,10 +221,20 @@ ns::Array<float> buf(myAlloc, 1024);
 ns::Stream stream(device);
 
 // Force synchronization after every operation (debug mode)
-stream.setForceSync(true);
+stream.set_force_sync(true);
 ```
 
 ## Core Concepts
+
+### Resource and Execution Contracts
+
+- **Ownership and views** — `Array<T>` owns its allocation through a `Buffer`; `dev::Span<T>` and `dev::Ptr<T>` borrow storage. Passing or copying a view does not extend the allocation's lifetime. Images share their backing allocation, which bound textures and surfaces also retain.
+- **Initialization** — Array allocations are uninitialized. Fill, copy, or write their contents before reading them. `Array<T>` does not construct or destroy individual elements.
+- **Asynchronous lifetime** — Keep allocations, host transfer buffers, and texture or surface objects alive until submitted work using them has completed. RAII defines cleanup; callers must establish completion before releasing resources. Use stream or event synchronization before the host consumes asynchronous results.
+- **Execution dependencies** — Operations submitted to one stream execute in order. Express dependencies between streams explicitly with events or synchronization. Kernel launches and graph execution do not infer data dependencies from pointers or views.
+- **Scratch reuse** — Reuse temporary storage only when its previous and next uses are ordered. A scratch arena can serve sequential operations on one stream; use explicit dependencies or synchronization across streams. Complete outstanding uses before growing, clearing, or destroying the backing allocation.
+
+Typed interfaces help express element types and access intent. They do not prove that a pointer is valid, that a kernel stays within bounds, or that concurrent accesses are race-free. Validate those properties in application tests and measure performance on the target workload.
 
 ### `ns::Runtime`
 
@@ -198,10 +250,10 @@ auto * device = ns::Runtime::device(0);
 Wraps a physical GPU. Provides access to device properties, a default allocator, and a default stream.
 
 ```cpp
-device->freeMemorySize();           // bytes of free VRAM
+device->free_memory_size();           // bytes of free VRAM
 device->properties()->name;         // device name string (cudaDeviceProp)
-device->defaultAllocator();         // shared_ptr<DeviceAllocator>
-device->defaultStream();            // Stream&
+device->default_allocator();         // shared_ptr<DeviceAllocator>
+device->default_stream();            // Stream&
 device->sync();                     // wait for all work on this device
 ```
 
@@ -220,12 +272,12 @@ stream.memcpy(dst_host, src_device, count);
 stream.sync();
 
 // Non-blocking completion query
-bool done = stream.isComplete();
+bool done = stream.is_idle();
 ```
 
 ### `ns::Array<T>` / `ns::Array2D<T>` / `ns::Array3D<T>`
 
-RAII wrappers for typed device memory. They inherit from `dev::Ptr<T>` and can be passed directly to kernels.
+RAII wrappers for typed memory. `Array<T>` owns a `Buffer` and exposes its pointer, element count, and byte size. It does not inherit from a device view, but it converts to a dynamic `dev::Span<T>` or `dev::Span<const T>` like `std::vector` converts to dynamic `std::span`; fixed-extent spans must be constructed explicitly. `Array2D<T>` and `Array3D<T>` inherit from `dev::Ptr2<T>` and `dev::Ptr3<T>`, respectively.
 
 ```cpp
 ns::Array<float>   a1(allocator, width);
@@ -235,7 +287,7 @@ ns::Array3D<float> a3(allocator, width, height, depth);
 a1.size();            // element count
 a2.width(); a2.height();
 a1.data();            // raw device pointer (Type*)
-a1.ptr();             // dev::Ptr<float> — typed device pointer
+a1.size_bytes();      // allocation size in bytes
 ```
 
 ### `ns::ScratchArena`
@@ -245,12 +297,12 @@ A reusable linear allocation arena for temporary memory. It keeps the largest re
 ```cpp
 #include <nucleus/scratch_arena.h>
 
-size_t requiredCapacity = 0;
-requiredCapacity = ns::aligned_end_offset<float>(requiredCapacity, count);
-requiredCapacity = ns::aligned_end_offset<uint32_t>(requiredCapacity, count);
+size_t required_capacity = 0;
+required_capacity = ns::aligned_end_offset<float>(required_capacity, count);
+required_capacity = ns::aligned_end_offset<uint32_t>(required_capacity, count);
 
 ns::ScratchArena arena(allocator);
-arena.reserve(requiredCapacity);
+arena.reserve(required_capacity);
 arena.reuse();
 
 auto values  = arena.allocate<float>(count);
@@ -368,11 +420,11 @@ Nucleus always creates CUDA arrays with surface load/store support enabled. This
 
 Images, textures, and surfaces use value-oriented host APIs. Pass an Image instance directly when constructing a `Texture*` or `Surface*`; the bound object retains shared ownership of the underlying CUDA allocation, so the original Image variable does not need to outlive it. Images can be tested for validity with `operator bool()`, and their native CUDA handles are available through `handle()`.
 
-Mipmapped `Image*Lod<T>` objects own all mip levels through the same shared resource. Use `numLevels()` to query the number of levels and `level(i)` to obtain a lightweight, strongly typed Image view for level `i`. The returned view can be passed directly to a matching surface or used independently while keeping the complete mipmapped allocation alive:
+Mipmapped `Image*Lod<T>` objects own all mip levels through the same shared resource. Use `num_levels()` to query the number of levels and `level(i)` to obtain a lightweight, strongly typed Image view for level `i`. The returned view can be passed directly to a matching surface or used independently while keeping the complete mipmapped allocation alive:
 
 ```cpp
-ns::Image2DLod<float4> imageLod(allocator, width, height, 4);
-ns::Image2D<float4> level1 = imageLod.level(1);
+ns::Image2DLod<float4> image_lod(allocator, width, height, 4);
+ns::Image2D<float4> level1 = image_lod.level(1);
 ns::Surface2D<float4> surface(level1);
 ```
 
@@ -403,7 +455,7 @@ The table below lists all available Image, Texture, and Surface type combination
 #include <nucleus/sampler.h>
 
 // 1. Allocate image memory (CUDA array on the device).
-ns::Image2D<float4> image(device->defaultAllocator(), width, height);
+ns::Image2D<float4> image(device->default_allocator(), width, height);
 
 // 2. Upload data via stream.memcpy (host → image).
 stream.memcpy(image.data(), host_pixels.data(), width, height);
@@ -433,7 +485,6 @@ __global__ void my_kernel(dev::Tex2D<float4> tex, int width, int height)
 ```
 Nucleus/
 ├── include/nucleus/        # Public headers (add to your include path)
-│   ├── nucleus.h           # Convenience header — includes everything
 │   ├── version.h           # ns::Version (major/minor/patch value)
 │   ├── runtime.h           # ns::Runtime  (device enumeration, singleton)
 │   ├── device.h            # ns::Device   (GPU handle, properties, allocator)
@@ -446,7 +497,7 @@ Nucleus/
 │   ├── device_span.h       # ns::dev::Span<T> (device-side contiguous view)
 │   ├── buffer_slice.h      # ns::BufferSlice<T>, BufferSlice2D<T>, BufferSlice3D<T> (owning typed slices)
 │   ├── scratch_arena.h     # ns::ScratchArena (reusable temporary memory)
-│   ├── array_1d.h          # ns::Array<T>
+│   ├── array.h          	# ns::Array<T>
 │   ├── array_2d.h          # ns::Array2D<T>
 │   ├── array_3d.h          # ns::Array3D<T>
 │   ├── device_pointer.h    # dev::Ptr<T>, dev::Ptr2<T>, dev::Ptr3<T>

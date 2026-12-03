@@ -1,4 +1,4 @@
-# Copyright (c) 2025 Wenchao Huang <physhuangwenchao@gmail.com>
+﻿# Copyright (c) 2025 Wenchao Huang <physhuangwenchao@gmail.com>
 # 
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -23,8 +23,8 @@ cmake_minimum_required(VERSION 3.18)
 # Project name: Nucleus
 project(Nucleus VERSION 0.1.0 LANGUAGES CXX CUDA)
 
-# Find CUDA Toolkit (needed to expose include dirs to C++ compilation units)
-find_package(CUDAToolkit REQUIRED)
+# Find CUDA Toolkit 12.0 or newer (required for C++20 support)
+find_package(CUDAToolkit 12.0 REQUIRED)
 
 # Organize targets into folders
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
@@ -33,6 +33,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 option(NUCLEUS_BUILD_TESTS "Build tests for Nucleus library" OFF)
 option(NUCLEUS_BUILD_EXAMPLES "Build examples for Nucleus library" OFF)
 option(NUCLEUS_BUILD_SHARED_LIB "Build Nucleus as shared library" ON)
+option(NUCLEUS_CUDA_RUNTIME_STATIC "Use static CUDA runtime" OFF)
 
 # Target name
 set(TARGET_NAME nucleus)
@@ -95,11 +96,16 @@ endif()
 add_library(Nucleus::nucleus ALIAS ${TARGET_NAME})
 
 # Link directories
-target_link_libraries(${TARGET_NAME} PUBLIC CUDA::cudart)
+if(NUCLEUS_CUDA_RUNTIME_STATIC)
+	target_link_libraries(${TARGET_NAME} PRIVATE CUDA::cudart_static)
+else()
+	target_link_libraries(${TARGET_NAME} PRIVATE CUDA::cudart)
+endif()
 
 # Include directories
-target_include_directories(${TARGET_NAME} PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-target_include_directories(${TARGET_NAME} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(${TARGET_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>)
+target_include_directories(${TARGET_NAME} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_include_directories(${TARGET_NAME} PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/nucleus)
 
 # MSVC settings
@@ -113,10 +119,19 @@ if(MSVC)
 	target_compile_options(${TARGET_NAME} PUBLIC $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)
 endif()
 
-# Load the custom helper that adds a dummy.cpp source file
 if(MSVC)
+	# Place example and test executables beside the Nucleus library.
+	if(NUCLEUS_BUILD_SHARED_LIB)
+		set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:${TARGET_NAME}>")
+	endif()
+
+	# Load the custom helper that adds a dummy.cpp source file
 	include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/add_dummy_cpp.cmake)
 endif()
+
+# Install the library and its public headers.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/install_target.cmake)
+install_target(${TARGET_NAME})
 
 # Optional: Add examples if enabled
 if(NUCLEUS_BUILD_EXAMPLES)

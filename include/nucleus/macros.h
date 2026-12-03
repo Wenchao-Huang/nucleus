@@ -26,8 +26,16 @@
 #include "nucleus_export.h"
 #include "nucleus_version.h"
 
+/*********************************************************************************
+***********************************    MSVC    ***********************************
+*********************************************************************************/
+
 #ifdef _MSC_VER
-	#pragma warning(disable: 4201)		//!	Nonstandard extension used: nameless struct/union.
+	#pragma warning(disable: 4201)		// Nonstandard extension used: nameless struct/union.
+
+	#ifdef __INTELLISENSE__
+		#undef __CUDACC__				// Work around Intellidiot parsing errors.
+	#endif
 #endif
 
 /*********************************************************************************
@@ -95,6 +103,18 @@
 	ClassName(const ClassName&) = delete;										\
 																				\
 	ClassName & operator=(const ClassName&) = delete;							\
+
+/*********************************************************************************
+*************************    Nonrebindable Handle Ref    *************************
+*********************************************************************************/
+
+#define NS_NONREBINDABLE_HANDLE_REF(ClassName)									\
+																				\
+	ClassName & operator=(const ClassName&) = delete;							\
+																				\
+	ClassName(std::nullptr_t) = delete;											\
+																				\
+	ClassName(int) = delete;													\
 
 /*********************************************************************************
 ********************************    Namespace    *********************************
