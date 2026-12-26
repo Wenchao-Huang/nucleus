@@ -1,4 +1,4 @@
-/**
+﻿/**
  *	Copyright (c) 2025 Wenchao Huang <physhuangwenchao@gmail.com>
  *
  *	Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -23,254 +23,360 @@
 #include "graph.h"
 #include "logger.h"
 #include "stream.h"
+#include "device.h"
 
-#include <cstring>
+#include <atomic>
+#include <fstream>
+#include <algorithm>
 #include <cuda_runtime_api.h>
 
 NS_USING_NAMESPACE
 
-static void IsEmptyNode() {}
-static void IsMemcpyNode() {}
+static const char empty_node = 0;
+static const char memcpy_node = 1;
+static const char memset_node = 2;
+static const char pitched_copy_node = 3;
 
-/*********************************************************************************
-**********************************    Graph    ***********************************
-*********************************************************************************/
 
-Graph::Graph() : id_(std::hash<void*>{}(this)), graph_(nullptr), graph_exec_(nullptr), indicator_(0), param_offset_(0), is_param_chg_(false), is_topo_chg_(false), immediate_launch_stream_(nullptr)
+static void check_graph_error(cudaError_t err)
+{
+	if (err != cudaSuccess)
+		throw static_cast<ErrorCode>(err);
+}
+
+
+//	Zero is reserved for empty handles. Graph addresses and node indices can both be reused.
+static uint64_t next_recording_id()
+{
+	static std::atomic<uint64_t> next{ 1 };
+
+	return next.fetch_add(1, std::memory_order_relaxed);
+}
+
+
+Graph::Graph() : recording_(std::make_shared<Recording>(*this, next_recording_id()))
 {
 	dep_indices_cache_.reserve(32);
 	dep_handles_cache_.reserve(32);
 }
 
 
-ExecDep Graph::barrier(Span<const ExecDep> dependencies)
+Graph::Dep Graph::barrier(Span<const Dep> dependencies)
 {
-	if (immediate_launch_stream_ != nullptr)	//	in immediate launch mode
-	{
-		return ExecDep{ id_, -1 };
-	}
-	else //////////////////////////////////////////////////////////////////////////////////////
-	{
-		const uint64_t dep_hash = this->cache_dependencies(dependencies);
+	if (immediate_launch_stream_ != nullptr)
+		return {};
 
-		if (indicator_ < nodes_.size())	//	in validating state
+	return this->record_node(&empty_node, dependencies, nullptr, 0,
+		[](cudaGraph_t graph, cudaGraphNode_t & node, const cudaGraphNode_t * deps, size_t count)
 		{
-			if ((nodes_[indicator_].func != reinterpret_cast<void*>(IsEmptyNode)) || (nodes_[indicator_].dep_hash != dep_hash))	//	dependencies changes
-			{
-				nodes_.resize(indicator_);
-			}
-		}
-
-		if (indicator_ >= nodes_.size())	//	validation failed
-		{
-			auto create_func = [](cudaGraph_t graph, const cudaGraphNode_t * dependencies, size_t num_dependencies) -> cudaGraphNode_t
-			{
-				cudaGraphNode_t graph_node = nullptr;
-
-				cudaError_t err = cudaGraphAddEmptyNode(&graph_node, graph, dependencies, num_dependencies);
-
-				NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(cudaGetLastError()));
-
-				return graph_node;
-			};
-
-			nodes_.emplace_back(reinterpret_cast<void*>(IsEmptyNode), dep_hash, 0, dep_indices_cache_, create_func);
-
-			is_topo_chg_ = true;
-		}
-
-		return ExecDep{ id_, indicator_++ };
-	}
+			check_graph_error(cudaGraphAddEmptyNode(&node, graph, deps, count));
+		});
 }
 
 
-ExecDep Graph::memcpy_void(void * dst, const void * src, size_t bytes, Span<const ExecDep> dependencies)
+Graph::Dep Graph::memcpy(void * dst, const void * src, size_t bytes, Span<const Dep> dependencies)
 {
-	if (immediate_launch_stream_ != nullptr)	//	in immediate launch mode
+	if (bytes == 0)
+		return this->barrier(dependencies);
+
+	if (immediate_launch_stream_ != nullptr)
 	{
 		immediate_launch_stream_->memcpy(dst, src, bytes);
 
-		return ExecDep{ id_, -1 };
+		return {};
 	}
-	else ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-	{
-		const uint64_t dep_hash = this->cache_dependencies(dependencies);
 
-		constexpr size_t param_bytes = sizeof(dst) + sizeof(src) + sizeof(bytes);
+	const size_t params[] = { reinterpret_cast<size_t>(dst), reinterpret_cast<size_t>(src), bytes };
 
-		const size_t param_cache[3] = { reinterpret_cast<size_t>(dst), reinterpret_cast<size_t>(src), bytes };
-
-		if (indicator_ < nodes_.size())	//	in validating state
+	return this->record_node(&memcpy_node, dependencies, params, sizeof(params),
+		[=](cudaGraph_t graph, cudaGraphNode_t & node, const cudaGraphNode_t * deps, size_t count)
 		{
-			if ((nodes_[indicator_].func != reinterpret_cast<void*>(IsMemcpyNode)) || (nodes_[indicator_].dep_hash != dep_hash))	//	dependencies changes
-			{
-				nodes_.resize(indicator_);
-			}
-			else if (std::memcmp(param_binaries_.data() + param_offset_, param_cache, param_bytes) != 0)	//	parameters changes
-			{
-				cudaError_t err = cudaGraphMemcpyNodeSetParams1D(nodes_[indicator_].graph_node, dst, src, bytes, cudaMemcpyDefault);
-
-				NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(cudaGetLastError()));
-
-				std::memcpy(param_binaries_.data() + param_offset_, param_cache, param_bytes);
-
-				is_param_chg_ = true;
-			}
-		}
-
-		if (indicator_ >= nodes_.size())	//	topology changed
-		{
-			auto create_func = [=](cudaGraph_t graph, const cudaGraphNode_t * dependencies, size_t num_dependencies) -> cudaGraphNode_t
-			{
-				cudaGraphNode_t graph_node = nullptr;
-
-				cudaError_t err = cudaGraphAddMemcpyNode1D(&graph_node, graph, dependencies, num_dependencies, dst, src, bytes, cudaMemcpyDefault);
-
-				NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(cudaGetLastError()));
-
-				return graph_node;
-			};
-
-			param_binaries_.resize(param_binaries_.size() + param_bytes);
-
-			std::memcpy(param_binaries_.data() + param_offset_, param_cache, param_bytes);
-
-			nodes_.emplace_back(reinterpret_cast<void*>(IsMemcpyNode), dep_hash, param_bytes, dep_indices_cache_, create_func);
-
-			is_topo_chg_ = true;
-		}
-
-		param_offset_ += param_bytes;
-
-		return ExecDep{ id_, indicator_++ };
-	}
+			if (node == nullptr)
+				check_graph_error(cudaGraphAddMemcpyNode1D(&node, graph, deps, count, dst, src, bytes, cudaMemcpyDefault));
+			else
+				check_graph_error(cudaGraphMemcpyNodeSetParams1D(node, dst, src, bytes, cudaMemcpyDefault));
+		});
 }
 
 
-uint64_t Graph::cache_dependencies(Span<const ExecDep> dependencies)
+Graph::Dep Graph::memcpy_3d(void * dst, size_t dst_pitch, size_t dst_height, const void * src, size_t src_pitch, size_t src_height, size_t width, size_t height, size_t depth, Span<const Dep> dependencies)
+{
+	if (width == 0 || height == 0 || depth == 0)
+		return this->barrier(dependencies);
+
+	if (immediate_launch_stream_ != nullptr)
+	{
+		immediate_launch_stream_->memcpy_3d(dst, dst_pitch, dst_height, src, src_pitch, src_height, width, height, depth);
+
+		return {};
+	}
+
+	const size_t params[] = { reinterpret_cast<size_t>(dst), dst_pitch, dst_height, reinterpret_cast<size_t>(src), src_pitch, src_height, width, height, depth };
+
+	return this->record_node(&pitched_copy_node, dependencies, params, sizeof(params),
+		[=](cudaGraph_t graph, cudaGraphNode_t & node, const cudaGraphNode_t * deps, size_t count)
+		{
+			cudaMemcpy3DParms copy = {};
+			copy.dstPtr = { dst, dst_pitch, width, dst_height };
+			copy.srcPtr = { const_cast<void*>(src), src_pitch, width, src_height };
+			copy.extent = { width, height, depth };
+			copy.kind = cudaMemcpyDefault;
+
+			if (node == nullptr)
+				check_graph_error(cudaGraphAddMemcpyNode(&node, graph, deps, count, &copy));
+			else
+				check_graph_error(cudaGraphMemcpyNodeSetParams(node, &copy));
+		});
+}
+
+
+Graph::Dep Graph::memset(void * address, int value, size_t bytes, Span<const Dep> dependencies)
+{
+	if (bytes == 0)
+		return this->barrier(dependencies);
+
+	if (immediate_launch_stream_ != nullptr)
+	{
+		immediate_launch_stream_->memset(address, value, bytes);
+
+		return {};
+	}
+
+	const byte pattern = static_cast<byte>(value);
+	const size_t params[] = { reinterpret_cast<size_t>(address), pattern, bytes };
+
+	return this->record_node(&memset_node, dependencies, params, sizeof(params),
+		[=](cudaGraph_t graph, cudaGraphNode_t & node, const cudaGraphNode_t * deps, size_t count)
+		{
+			cudaMemsetParams fill = {};
+			fill.dst = address;
+			fill.value = pattern;
+			fill.elementSize = 1;
+			fill.width = bytes;
+			fill.height = 1;
+
+			if (node == nullptr)
+				check_graph_error(cudaGraphAddMemsetNode(&node, graph, deps, count, &fill));
+			else
+				check_graph_error(cudaGraphMemsetNodeSetParams(node, &fill));
+		});
+}
+
+
+void Graph::cache_dependencies(Span<const Dep> dependencies)
 {
 	dep_indices_cache_.clear();
 
-	for (size_t i = 0; i < dependencies.size(); i++)
-	{
-		if (dependencies[i].Index == -1)	continue;	//	skip ExecDep(x, -1) for convenience
-
-		NS_ASSERT_LOG_IF(dependencies[i].ID != id_, "Invalid dependency!");
-		NS_ASSERT_LOG_IF(dependencies[i].Index >= indicator_, "Invalid dependency!");
-
-		if ((dependencies[i].ID == id_) && (dependencies[i].Index < indicator_))	//	dependency index should always smaller than current index
-		{
-			dep_indices_cache_.emplace(dependencies[i].Index);
-		}
-	}
-
-	constexpr auto HashCombine = [](uint64_t hash_0, uint64_t hash_1)
-	{
-		constexpr uint64_t hash_magic = 0x9E3779B97f4A7C55;
-
-		return hash_0 ^ (hash_1 + hash_magic + (hash_0 << 6) + (hash_0 >> 2));
-	};
-
-	uint64_t dep_hash = id_;
-
-	for (auto dep_index : dep_indices_cache_)
-	{
-		dep_hash = HashCombine(dep_hash, dep_index);
-	}
-
-	return dep_hash;
+	for (auto dep : dependencies)
+		if (this->contains(dep))
+			dep_indices_cache_.emplace(dep.index_);
 }
 
 
-void Graph::execute(Stream * stream)
+void Graph::execute(Stream & stream)
 {
-	if (immediate_launch_stream_ != nullptr)	return;
+	if (immediate_launch_stream_ != nullptr)
+		return;
 
-	if (is_topo_chg_ || (indicator_ != nodes_.size()))
+	stream.device()->set_current();
+
+	if (device_ != stream.device() || indicator_ != nodes_.size() || graph_ == nullptr)
+		is_topo_chg_ = true;
+
+	if (!is_topo_chg_ && !is_param_chg_ && graph_exec_ != nullptr)
+	{
+		stream.launch_graph(graph_exec_);
+
+		++stats_.replay_count;
+
+		return;
+	}
+
+	if (is_topo_chg_)
 	{
 		if (graph_ != nullptr)
 		{
-			cudaError_t err = cudaGraphDestroy(graph_);
-
-			NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(err));
+			check_graph_error(cudaGraphDestroy(graph_));
 
 			graph_ = nullptr;
 		}
-		if (graph_ == nullptr)
-		{
-			cudaError_t err = cudaGraphCreate(&graph_, 0);
-
-			NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(err));
-		}
-
-		//////////////////////////////////////////////////////////////////////////////////
 
 		nodes_.resize(indicator_);
 
-		for (size_t i = 0; i < nodes_.size(); i++)
-		{
-			dep_handles_cache_.clear();
-
-			for (auto dep_index : nodes_[i].dep_indices)
-			{
-				dep_handles_cache_.emplace_back(nodes_[dep_index].graph_node);
-			}
-
-			nodes_[i].graph_node = nodes_[i].create_func(graph_, dep_handles_cache_.data(), dep_handles_cache_.size());
-		}
-
-		is_topo_chg_ = true;
+		if (!nodes_.empty())
+			check_graph_error(cudaGraphCreate(&graph_, 0));
 	}
 
-	//////////////////////////////////////////////////////////////////////////////////////
+	bool instantiate = is_topo_chg_ || graph_exec_ == nullptr;
 
-	if (is_topo_chg_ || is_param_chg_)
+	for (auto & node : nodes_)
+	{
+		if (is_topo_chg_)
+		{
+			node.graph_node = nullptr;
+			dep_handles_cache_.clear();
+
+			for (auto index : node.dep_indices)
+				dep_handles_cache_.push_back(nodes_[index].graph_node);
+
+			node.apply(graph_, node.graph_node, dep_handles_cache_.data(), dep_handles_cache_.size());
+		}
+		else if (node.modified)
+		{
+			node.apply(graph_, node.graph_node, nullptr, 0);
+
+			// CUDA can change the recorded pitch or extent but cannot update that executable node.
+			if (node.func == &pitched_copy_node)
+				instantiate = true;
+		}
+	}
+
+	if (!instantiate && is_param_chg_)
+	{
+		cudaGraphExecUpdateResultInfo result = {};
+
+		cudaError_t err = cudaGraphExecUpdate(graph_exec_, graph_, &result);
+
+		if (err == cudaErrorGraphExecUpdateFailure)
+		{
+			//	Some parameter changes (e.g. copy direction) require a new executable.
+			cudaGetLastError();
+
+			instantiate = true;
+		}
+		else
+			check_graph_error(err);
+	}
+
+	if (instantiate)
 	{
 		if (graph_exec_ != nullptr)
 		{
-			cudaError_t err = cudaGraphExecDestroy(graph_exec_);
-
-			NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(err));
+			check_graph_error(cudaGraphExecDestroy(graph_exec_));
 
 			graph_exec_ = nullptr;
 		}
-		if (graph_exec_ == nullptr)
-		{
-			cudaError_t err = cudaGraphInstantiate(&graph_exec_, graph_);
 
-			NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(err));
+		if (graph_ != nullptr)
+			check_graph_error(cudaGraphInstantiate(&graph_exec_, graph_, 0));
 
-			NS_DEBUG_LOG_IF(err == cudaSuccess, "Graph instantiate succeeded with %lld nodes.", nodes_.size());
-		}
-
-		is_param_chg_ = false;
+		device_ = stream.device();
 
 		is_topo_chg_ = false;
 	}
 
-	//////////////////////////////////////////////////////////////////////////////////////
+	is_param_chg_ = false;
 
 	if (graph_exec_ != nullptr)
 	{
-		stream->launch_graph(graph_exec_);
+		for (auto & node : nodes_)
+			node.modified = false;
+
+		stream.launch_graph(graph_exec_);
+
+		if (instantiate)
+			++stats_.instantiate_count;
+		else
+			++stats_.update_count;
 	}
 }
 
 
-void Graph::restart(Stream * immediate_launch_stream)
+Graph::Stats Graph::stats() const noexcept
 {
-	immediate_launch_stream_ = immediate_launch_stream;
+	Stats result = stats_;
+	result.node_count = indicator_;
 
-	if (graph_exec_ == nullptr)
+	for (size_t i = 0; i < indicator_; ++i)
+		result.edge_count += nodes_[i].dep_indices.size();
+
+	return result;
+}
+
+
+void Graph::set_name(Dep dep, const char * name)
+{
+	if (!this->contains(dep))
+		return;
+
+	if (names_.size() <= dep.index_)
+		names_.resize(dep.index_ + 1);
+
+	names_[dep.index_] = name;
+}
+
+
+bool Graph::dump_dot(const char * path) const
+{
+	std::ofstream out(path);
+
+	if (!out)
+		return false;
+
+	out << "digraph Nucleus {\n";
+	std::vector<size_t> deps;
+
+	for (size_t i = 0; i < indicator_; ++i)
 	{
-		nodes_.clear();
+		const auto & node = nodes_[i];
+		const char * type = "kernel";
+		if (node.func == &empty_node)				type = "barrier";
+		else if (node.func == &memset_node)			type = "memset";
+		else if (node.func == &memcpy_node)			type = "memcpy";
+		else if (node.func == &pitched_copy_node)	type = "memcpy_3d";
+
+		out << "\tn" << i << " [label=\"" << i << ": " << type;
+
+		if (i < names_.size() && !names_[i].empty())
+		{
+			out << "\\n";
+
+			for (char c : names_[i])
+			{
+				switch (c)
+				{
+				case '"':	out << "\\\"";	break;
+				case '\\':	out << "\\\\";	break;
+				case '\n':	out << "\\n";	break;
+				case '\r':	break;
+				default:	out << c;		break;
+				}
+			}
+		}
+		out << "\"];\n";
+
+		deps.assign(node.dep_indices.begin(), node.dep_indices.end());
+
+		std::sort(deps.begin(), deps.end());
+
+		for (auto dep : deps)
+			out << "\tn" << dep << " -> n" << i << ";\n";
 	}
 
-	is_param_chg_ = false;
+	out << "}\n";
+	out.close();
 
-	param_offset_ = 0;
+	return !out.fail();
+}
+
+
+void Graph::restart()
+{
+	recording_->id = next_recording_id();
+
+	immediate_launch_stream_ = nullptr;
 
 	indicator_ = 0;
+
+	names_.clear();
+}
+
+
+void Graph::restart(Stream & stream)
+{
+	this->restart();
+
+	immediate_launch_stream_ = &stream;
 }
 
 

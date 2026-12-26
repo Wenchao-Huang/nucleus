@@ -31,15 +31,15 @@ extern void test_image();
 extern void test_graph();
 extern void test_logger();
 extern void test_device();
-extern void test_buffer();
 extern void test_stream();
 extern void test_runtime();
-extern void test_dev_ptr();
+extern void test_dev_span_nd();
 extern void test_surface();
 extern void test_texture();
 extern void test_dev_span();
 extern void test_allocator();
-extern void test_buffer_slice();
+extern void test_dev_mdspan();
+extern void test_memory_pool();
 extern void test_scratch_arena();
 
 int main()
@@ -50,15 +50,15 @@ int main()
 	test_event();
 	test_graph();
 	test_allocator();
-	test_buffer();
-	test_dev_ptr();
+	test_memory_pool();
+	test_dev_span_nd();
 	test_array();
 	test_image();
 	test_stream();
 	test_surface();
 	test_texture();
 	test_dev_span();
-	test_buffer_slice();
+	test_dev_mdspan();
 	test_scratch_arena();
 	test_logger();
 

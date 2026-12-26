@@ -69,12 +69,8 @@ namespace NS_NAMESPACE
 
 		/**
 		 *	@brief		Set device to be used for GPU executions.
-		 *	@note		Mainly for internal call of `Stream::handle()`.
-		 *	@note		Set device as the current device for the calling host thread.
-		 *	@note		This call may be made from any host thread, to any device, and at
-		 *				any time.  This function will do no synchronization with the previous
-		 *				or new device, and should be considered a very low overhead call.
-		 *	@warning	Callling `::cudaSetDevice()` in other place is not allowed!
+		 *	@note		Set the current device for the calling host thread without synchronizing.
+		 *				Respects device changes made through the CUDA Runtime API.
 		 *	@throw		ErrorCode - If the CUDA operation fails.
 		 */
 		NS_API void set_current() const;
@@ -105,6 +101,21 @@ namespace NS_NAMESPACE
 		 *	@brief		Return shared pointer to the default allocator.
 		 */
 		std::shared_ptr<DeviceAllocator> default_allocator() { return default_alloc_; }
+
+
+		/**
+		 *	@brief		Returns the device address of a global or constant memory symbol on this GPU.
+		 *	@param[in]	symbol - Array symbol or address of a scalar symbol.
+		 *	@return		A non-owning device pointer for use in host code only.
+		 *	@note		Makes this device current on the calling thread.
+		 *	@note		Pass the pointer to host APIs such as `cudaMemcpyAsync` or `cudaPointerGetAttributes`.
+		 *				Use it with `Stream::copy` only for matching trivially copyable element types.
+		 *				`Stream::memcpy_to_symbol` and `Stream::memcpy_from_symbol` require the original symbol.
+		 *	@throw		ErrorCode - If the CUDA operation fails.
+		 *	@warning	Do not dereference the pointer on the host or use it in device code.
+		 *	@warning	Only available in *.cu files (implemented in launch_utils.cuh).
+		 */
+		template<typename Type> Type * get_symbol_address(const Type * symbol) const;
 
 
 		/**

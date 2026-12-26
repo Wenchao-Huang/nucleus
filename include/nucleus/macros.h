@@ -90,6 +90,15 @@
 	#define NS_NOVTABLE
 #endif
 
+// NVCC recognizes the standard attribute while MSVC requires its vendor spelling.
+#if defined(_MSC_VER) && defined(__CUDACC__)
+	#define NS_NO_UNIQUE_ADDRESS			[[msvc::no_unique_address]] [[no_unique_address]]
+#elif defined(_MSC_VER)
+	#define NS_NO_UNIQUE_ADDRESS			[[msvc::no_unique_address]]
+#else
+	#define NS_NO_UNIQUE_ADDRESS			[[no_unique_address]]
+#endif
+
 #if defined(DEBUG) || defined(_DEBUG)
 	#define NS_DEBUG
 #endif
@@ -124,7 +133,10 @@
 	#define NS_NAMESPACE				ns
 #endif
 
-#define NS_USING_NAMESPACE				using namespace NS_NAMESPACE;
+#define NS_USING_NAMESPACE				using namespace ::NS_NAMESPACE;
 
 namespace NS_NAMESPACE { namespace dev {} }
-namespace dev = NS_NAMESPACE::dev;
+
+#ifndef NS_DISABLE_DEV_ALIAS
+	namespace dev = ::NS_NAMESPACE::dev;
+#endif

@@ -28,6 +28,7 @@
 #include "utility.h"
 #include <cuda_runtime.h>
 #include <device_launch_parameters.h>
+#include <array>
 #include <cstring>
 
 #ifndef __CUDACC__
@@ -58,13 +59,43 @@ namespace NS_NAMESPACE
 	 *				- lower_case (ns_bounds_check): For ergonomic coding and rapid prototyping
 	 *				(Can you guess which one I prefer?)
 	 */
-	#define NS_BOUNDS_CHECK(i, num_threads)		const auto i = ns::tid();	if (i >= (num_threads)) return;
+	#define NS_BOUNDS_CHECK(i, num_threads)		const auto i = ::NS_NAMESPACE::tid();	if (i >= (num_threads)) return;
 	#define ns_bounds_check(i, num_threads)		NS_BOUNDS_CHECK(i, num_threads)
 	#define CUDA_for(i, num_threads)			NS_BOUNDS_CHECK(i, num_threads)
 
 	/*****************************************************************************
 	********************************    Device    ********************************
 	*****************************************************************************/
+
+	/**
+	 *	@brief		Returns the device address of a global or constant memory symbol on this GPU.
+	 *	@param[in]	symbol - Array symbol or address of a scalar symbol.
+	 *	@return		A non-owning device pointer for use in host code only.
+	 *	@note		Makes this device current on the calling thread.
+	 *	@note		Pass the pointer to host APIs such as `cudaMemcpyAsync` or `cudaPointerGetAttributes`.
+	 *				Use it with `Stream::copy` only for matching trivially copyable element types.
+	 *				`Stream::memcpy_to_symbol` and `Stream::memcpy_from_symbol` require the original symbol.
+	 *	@throw		ErrorCode - If the CUDA operation fails.
+	 *	@warning	Do not dereference the pointer on the host or use it in device code.
+	 *	@warning	Only available in *.cu files (implemented in launch_utils.cuh).
+	 */
+	template<typename Type> Type * Device::get_symbol_address(const Type * symbol) const
+	{
+		this->set_current();
+
+		void * address = nullptr;
+
+		// The C++ overload would take the address of the local pointer.
+		cudaError_t err = cudaGetSymbolAddress(&address, static_cast<const void*>(symbol));
+
+		if (err != cudaSuccess)
+		{
+			throw static_cast<ErrorCode>(err);
+		}
+
+		return static_cast<Type*>(address);
+	}
+
 
 	/**
 	 *	@brief		Returns occupancy for a device function.
@@ -76,6 +107,8 @@ namespace NS_NAMESPACE
 	inline int Device::occupancy_max_active_blocks_per_multiprocessor(const void * func, int block_size, size_t dynamics_mem_size)
 	{
 		int num_blocks = 0;
+
+		this->set_current();
 
 		cudaError_t err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&num_blocks, func, block_size, dynamics_mem_size);
 
@@ -93,15 +126,135 @@ namespace NS_NAMESPACE
 
 	namespace kernel
 	{
-		template<typename Type> __global__ void memset(Type * values, Type value, size_t count)
+		// Keep header-defined kernel entries local to each CUDA translation unit.
+		template<typename Type> static __global__ void memset(Type * values, Type value, size_t count)
 		{
-			CUDA_for(i, count);					values[i] = value;
+			const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+
+			if (i < count)
+				values[i] = value;
+		}
+
+
+		//!	@brief		Expands a logical element number without including any padding.
+		template<typename Shape> __device__ void coordinates(const Shape & shape, size_t i, size_t * indices)
+		{
+			for (size_t dim = Shape::rank() - 1; dim > 0; --dim)
+			{
+				indices[dim] = i % shape.extent(dim);
+
+				i /= shape.extent(dim);
+			}
+
+			indices[0] = i;
+		}
+
+
+		//!	@brief		Uses the same logical coordinates in both views, including a larger destination.
+		template<typename Dst, typename Src> static __global__ void copy(Dst dst, Src src)
+		{
+			const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+
+			if (i >= src.size())
+				return;
+
+			if constexpr (Src::rank() == 0)
+			{
+				dst() = static_cast<typename Dst::value_type>(src());
+			}
+			else
+			{
+				size_t indices[Src::rank()];
+
+				coordinates(src.extents(), i, indices);
+
+				dst[indices] = static_cast<typename Dst::value_type>(src[indices]);
+			}
+		}
+
+
+		//!	@brief		Assigns through the view's mapping and accessor.
+		template<typename View> static __global__ void fill(View values, typename View::value_type value)
+		{
+			const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+
+			if (i >= values.size())
+				return;
+
+			if constexpr (View::rank() == 0)
+			{
+				values() = value;
+			}
+			else
+			{
+				size_t indices[View::rank()];
+
+				coordinates(values.extents(), i, indices);
+
+				values[indices] = value;
+			}
 		}
 	}
 
 	/*****************************************************************************
 	********************************    Stream    ********************************
 	*****************************************************************************/
+
+	/**
+	 *	@brief		Copies data to the given symbol on the device.
+	 *	@param[in]	symbol - Device symbol address.
+	 *	@param[in]	offset - Offset from start of symbol in bytes.
+	 *	@param[in]	src - Source memory address.
+	 *	@param[in]	count - Element count to copy in bytes.
+	 *	@retval		Stream - Reference to this stream (enables method chaining).
+	 *	@throw		ErrorCode - If the CUDA operation fails.
+	 */
+	inline Stream & Stream::memcpy_to_symbol_impl(const void * symbol, size_t offset, const void * src, size_t count)
+	{
+		this->acquire_device_context();
+
+		cudaError_t err = cudaMemcpyToSymbolAsync(symbol, src, count, offset, cudaMemcpyDefault, stream_);
+
+		if (err != cudaSuccess)
+		{
+			throw static_cast<ErrorCode>(err);
+		}
+		else if (force_sync_)
+		{
+			this->sync();
+		}
+
+		return *this;
+	}
+
+
+	/**
+	 *	@brief		Copies data from the given symbol on the device
+	 *	@param[in]	src - Destination memory address.
+	 *	@param[in]	symbol - Device symbol address.
+	 *	@param[in]	offset - Offset from start of symbol in bytes.
+	 *	@param[in]	count - Element count to copy in bytes.
+	 *	@retval		Stream - Reference to this stream (enables method chaining).
+	 *	@throw		ErrorCode - If the CUDA operation fails.
+	 */
+	inline Stream & Stream::memcpy_from_symbol_impl(void * dst, const void * symbol, size_t offset, size_t count)
+	{
+		this->acquire_device_context();
+
+		cudaError_t err = cudaMemcpyFromSymbolAsync(dst, symbol, count, offset, cudaMemcpyDefault, stream_);
+
+		if (err != cudaSuccess)
+		{
+			throw static_cast<ErrorCode>(err);
+		}
+		else if (force_sync_)
+		{
+			this->sync();
+		}
+
+		return *this;
+	}
+
 
 	/**
 	 *	@brief		Launches a device function
@@ -116,7 +269,7 @@ namespace NS_NAMESPACE
 	 */
 	inline Stream & Stream::launch_kernel_impl(const void * func, const dim3 & grid_dim, const dim3 & block_dim, size_t shared_mem, void ** args)
 	{
-		if (grid_dim.x * grid_dim.y * grid_dim.z * block_dim.x * block_dim.y * block_dim.z != 0)
+		if (grid_dim.x && grid_dim.y && grid_dim.z && block_dim.x && block_dim.y && block_dim.z)
 		{
 			this->acquire_device_context();
 
@@ -160,6 +313,65 @@ namespace NS_NAMESPACE
 	}
 
 
+	namespace detail
+	{
+		//!	@brief		Own the launcher's predecessors, keeping short dependency lists inline.
+		class LaunchDependencies
+		{
+		public:
+
+			explicit LaunchDependencies(Span<const Graph::Dep> dependencies) : size_(dependencies.size())
+			{
+				if (size_ > local_.size())
+					storage_.assign(dependencies.begin(), dependencies.end());
+				else
+					for (size_t i = 0; i < size_; ++i)
+						local_[i] = dependencies[i];
+			}
+
+			Span<const Graph::Dep> span() const noexcept
+			{
+				return { size_ > local_.size() ? storage_.data() : local_.data(), size_ };
+			}
+
+		private:
+
+			std::array<Graph::Dep, 2>	local_;
+			std::vector<Graph::Dep>		storage_;
+			size_t						size_;
+		};
+
+
+		//!	@brief		Use the same conversion kernel for stream launches and graph nodes.
+		template<typename Target, typename Dst, typename Src, typename... Dependencies>
+		decltype(auto) copy_kernel(Target & target, Dst dst, Src src, Dependencies... dependencies)
+		{
+			return target.launch(kernel::copy<Dst, Src>, dependencies..., ceil_div(src.size(), 256), 256)(dst, src);
+		}
+
+
+		//!	@brief		Packed views with a default accessor can be filled as a single linear range.
+		template<typename Target, typename View, typename... Dependencies>
+		decltype(auto) fill_view(Target & target, View values, typename View::value_type value, int block_size, Dependencies... dependencies)
+		{
+			if constexpr (std::is_same_v<typename View::accessor_type, dev::DefaultAccessor<typename View::element_type>>)
+			{
+				if (values.is_unique() && values.is_exhaustive())
+					return target.template fill<typename View::element_type>(values.data_handle(), value, values.size(), dependencies..., block_size);
+			}
+
+			return target.launch(kernel::fill<View>, dependencies..., ceil_div(values.size(), block_size), block_size)(values, value);
+		}
+	}
+
+
+	template<typename Type, typename Shape, typename Layout, typename Accessor>
+	Stream & Stream::fill(dev::MDSpan<Type, Shape, Layout, Accessor> values, std::type_identity_t<Type> value, int block_size) requires(!std::is_const_v<Type>)
+	{
+		return detail::fill_view(*this, values, value, block_size);
+	}
+
+
 	/**
 	 *	@brief		Initialize or set device memory to a value.
 	 *	@param[in]	values - Pointer to the device memory.
@@ -171,203 +383,85 @@ namespace NS_NAMESPACE
 	 */
 	template<typename Type> Stream & Stream::fill(Type * values, Type value, size_t count, int block_size)
 	{
-		return this->launch(kernel::memset<Type>, ns::ceil_div(count, block_size), block_size)(values, value, count);
+		return this->launch(kernel::memset<Type>, ceil_div(count, block_size), block_size)(values, value, count);
 	}
 
 	/*****************************************************************************
 	********************************    Graph    *********************************
 	*****************************************************************************/
 
-	template<typename Type> ExecDep Graph::memset(Type * values, Type value, size_t count, Span<const ExecDep> dependencies)
+	template<typename Type> Graph::Dep Graph::fill(Type * values, Type value, size_t count, Span<const Dep> dependencies, int block_size)
 	{
-		constexpr unsigned int [[maybe_unused]] optimal_block_size_RTX_3080_Ti = 512;
-		constexpr unsigned int [[maybe_unused]] optimal_block_size_RTX_2070_SUPER = 256;
-
-		constexpr int block_size = optimal_block_size_RTX_3080_Ti;
-
-		return this->launch(kernel::memset<Type>, dependencies, ns::ceil_div(count, block_size), block_size)(values, value, count);
+		return this->launch(kernel::memset<Type>, dependencies, ceil_div(count, block_size), block_size)(values, value, count);
 	}
 
-	template<typename... Args> ExecDep Graph::launch_kernel(KernelFunc<Args...> func, Span<const ExecDep> dependencies, const dim3 & grid_dim, const dim3 & block_dim, unsigned int shared_mem, Args... args)
+
+	template<typename Type, typename Shape, typename Layout, typename Accessor>
+	Graph::Dep Graph::fill(dev::MDSpan<Type, Shape, Layout, Accessor> values, std::type_identity_t<Type> value, Span<const Dep> dependencies, int block_size) requires(!std::is_const_v<Type>)
 	{
-		if (immediate_launch_stream_ != nullptr)	//	in immediate launch mode
+		return detail::fill_view(*this, values, value, block_size, dependencies);
+	}
+
+
+	template<typename... Args> Graph::Dep Graph::launch_kernel(KernelFunc<Args...> func, Span<const Dep> dependencies, const dim3 & grid_dim, const dim3 & block_dim, unsigned int shared_mem, Args... args)
+	{
+		if (immediate_launch_stream_ != nullptr)
 		{
 			immediate_launch_stream_->launch(func, grid_dim, block_dim, shared_mem)(args...);
 
-			return ExecDep{ id_, -1 };
+			return {};
 		}
-		else if (grid_dim.x * grid_dim.y * grid_dim.z * block_dim.x * block_dim.y * block_dim.z == 0)
-		{
+
+		if (!grid_dim.x || !grid_dim.y || !grid_dim.z || !block_dim.x || !block_dim.y || !block_dim.z)
 			return this->barrier(dependencies);
-		}
-		else /////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+		constexpr size_t param_bytes = sizeof(grid_dim) + sizeof(block_dim) + sizeof(shared_mem) + (0 + ... + sizeof(args));
+		char param_cache[param_bytes];
+		size_t offset = 0;
+		auto cache = [&](const auto & value)
 		{
-			const uint64_t dep_hash = this->cache_dependencies(dependencies);
+			std::memcpy(param_cache + offset, &value, sizeof(value));
+			offset += sizeof(value);
+		};
 
-			constexpr size_t param_bytes = sizeof(grid_dim) + sizeof(block_dim) + sizeof(shared_mem) + (sizeof(args) + ...);
+		cache(grid_dim);
+		cache(block_dim);
+		cache(shared_mem);
+		(cache(args), ...);
 
-			char param_cache[param_bytes];												size_t param_offset = 0;
-			((std::memcpy(param_cache + param_offset, &grid_dim, sizeof(grid_dim)), param_offset += sizeof(grid_dim)));
-			((std::memcpy(param_cache + param_offset, &block_dim, sizeof(block_dim)), param_offset += sizeof(block_dim)));
-			((std::memcpy(param_cache + param_offset, &shared_mem, sizeof(shared_mem)), param_offset += sizeof(shared_mem)));
-			((std::memcpy(param_cache + param_offset, &args, sizeof(args)), param_offset += sizeof(args)), ...);
-
-			if (indicator_ < nodes_.size())	//	in validating state
+		return this->record_node(reinterpret_cast<const void*>(func), dependencies, param_cache, param_bytes,
+			[=](cudaGraph_t graph, cudaGraphNode_t & node, const cudaGraphNode_t * deps, size_t count) mutable
 			{
-				if ((nodes_[indicator_].func != reinterpret_cast<void*>(func)) || (nodes_[indicator_].dep_hash != dep_hash))	//	dependencies changes
-				{
-					nodes_.resize(indicator_);
-				}
-				else if (std::memcmp(param_binaries_.data() + param_offset_, param_cache, param_bytes) != 0)	//	parameters changes
-				{
-					void * params[] = { ((void*)&args)... };
+				void * params[] = { &args..., nullptr };
+				cudaKernelNodeParams launch_params = {};
+				launch_params.func = reinterpret_cast<void*>(func);
+				launch_params.kernelParams = sizeof...(args) ? params : nullptr;
+				launch_params.sharedMemBytes = shared_mem;
+				launch_params.blockDim = block_dim;
+				launch_params.gridDim = grid_dim;
 
-					cudaKernelNodeParams			launch_params = {};
-					launch_params.func				= reinterpret_cast<void*>(func);
-					launch_params.extra				= nullptr;
-					launch_params.kernelParams		= params;
-					launch_params.sharedMemBytes		= shared_mem;
-					launch_params.blockDim			= block_dim;
-					launch_params.gridDim			= grid_dim;
+				cudaError_t err = node == nullptr ? cudaGraphAddKernelNode(&node, graph, deps, count, &launch_params)
+												 : cudaGraphKernelNodeSetParams(node, &launch_params);
 
-					cudaError_t err = cudaGraphKernelNodeSetParams(nodes_[indicator_].graph_node, &launch_params);
-
-					NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(cudaGetLastError()));
-
-					std::memcpy(param_binaries_.data() + param_offset_, param_cache, param_bytes);
-
-					is_param_chg_ = true;
-				}
-			}
-
-			if (indicator_ >= nodes_.size())	//	topology changed
-			{
-				auto create_func = [=](cudaGraph_t graph, const cudaGraphNode_t * dependencies, size_t num_dependencies) -> cudaGraphNode_t
-				{
-					void * params[] = { ((void*)&args)... };	//	where magic happen, all parameters will captured in the lambda!
-
-					cudaGraphNode_t					graph_node = nullptr;
-					cudaKernelNodeParams			launch_params = {};
-					launch_params.func				= reinterpret_cast<void*>(func);
-					launch_params.extra				= nullptr;
-					launch_params.kernelParams		= params;
-					launch_params.sharedMemBytes		= shared_mem;
-					launch_params.blockDim			= block_dim;
-					launch_params.gridDim			= grid_dim;
-
-					cudaError_t err = cudaGraphAddKernelNode(&graph_node, graph, dependencies, num_dependencies, &launch_params);
-
-					NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(cudaGetLastError()));
-
-					return graph_node;
-				};
-
-				param_binaries_.resize(param_binaries_.size() + param_bytes);
-
-				std::memcpy(param_binaries_.data() + param_offset_, param_cache, param_bytes);
-
-				nodes_.emplace_back(reinterpret_cast<void*>(func), dep_hash, param_bytes, dep_indices_cache_, create_func);
-
-				is_topo_chg_ = true;
-			}
-
-			param_offset_ += param_bytes;
-
-			return ExecDep{ id_, indicator_++ };
-		}
+				if (err != cudaSuccess)
+					throw static_cast<ErrorCode>(err);
+			});
 	}
 
-	template<> inline ExecDep Graph::launch_kernel<>(KernelFunc<> func, Span<const ExecDep> dependencies, const dim3 & grid_dim, const dim3 & block_dim, unsigned int shared_mem)
+
+	template<typename... Args> NS_NODISCARD auto Graph::launch(KernelFunc<Args...> func, Span<const Dep> dependencies, const dim3 & grid_dim, const dim3 & block_dim, unsigned int shared_mem)
 	{
-		if (immediate_launch_stream_ != nullptr)	//	in immediate launch mode
+		return [=, recording = std::weak_ptr<Recording>(recording_), id = recording_->id, deps = detail::LaunchDependencies(dependencies)](Args... args) -> Dep
 		{
-			immediate_launch_stream_->launch(func, grid_dim, block_dim, shared_mem)();
+			if (auto current = recording.lock(); current && current->id == id)
+				return current->graph.launch_kernel(func, deps.span(), grid_dim, block_dim, shared_mem, args...);
 
-			return ExecDep{ id_, -1 };
-		}
-		else if (grid_dim.x * grid_dim.y * grid_dim.z * block_dim.x * block_dim.y * block_dim.z == 0)
-		{
-			return this->barrier(dependencies);
-		}
-		else /////////////////////////////////////////////////////////////////////////////////////////////////////////////
-		{
-			const uint64_t dep_hash = this->cache_dependencies(dependencies);
-
-			constexpr size_t param_bytes = sizeof(grid_dim) + sizeof(block_dim) + sizeof(shared_mem);
-
-			char param_cache[param_bytes];												size_t param_offset = 0;
-			((std::memcpy(param_cache + param_offset, &grid_dim, sizeof(grid_dim)), param_offset += sizeof(grid_dim)));
-			((std::memcpy(param_cache + param_offset, &block_dim, sizeof(block_dim)), param_offset += sizeof(block_dim)));
-			((std::memcpy(param_cache + param_offset, &shared_mem, sizeof(shared_mem)), param_offset += sizeof(shared_mem)));
-
-			if (indicator_ < nodes_.size())	//	in validating state
-			{
-				if ((nodes_[indicator_].func != reinterpret_cast<void*>(func)) || (nodes_[indicator_].dep_hash != dep_hash))	//	dependencies changes
-				{
-					nodes_.resize(indicator_);
-				}
-				else if (std::memcmp(param_binaries_.data() + param_offset_, param_cache, param_bytes) != 0)	//	parameters changes
-				{
-					cudaKernelNodeParams			launch_params = {};
-					launch_params.func				= reinterpret_cast<void*>(func);
-					launch_params.extra				= nullptr;
-					launch_params.kernelParams		= nullptr;
-					launch_params.sharedMemBytes		= shared_mem;
-					launch_params.blockDim			= block_dim;
-					launch_params.gridDim			= grid_dim;
-
-					cudaError_t err = cudaGraphKernelNodeSetParams(nodes_[indicator_].graph_node, &launch_params);
-
-					NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(cudaGetLastError()));
-
-					std::memcpy(param_binaries_.data() + param_offset_, param_cache, param_bytes);
-
-					is_param_chg_ = true;
-				}
-			}
-
-			if (indicator_ >= nodes_.size())	//	topology changed
-			{
-				auto create_func = [=](cudaGraph_t graph, const cudaGraphNode_t * dependencies, size_t num_dependencies) -> cudaGraphNode_t
-				{
-					cudaGraphNode_t					graph_node = nullptr;
-					cudaKernelNodeParams			launch_params = {};
-					launch_params.func				= reinterpret_cast<void*>(func);
-					launch_params.extra				= nullptr;
-					launch_params.kernelParams		= nullptr;
-					launch_params.sharedMemBytes		= shared_mem;
-					launch_params.blockDim			= block_dim;
-					launch_params.gridDim			= grid_dim;
-
-					cudaError_t err = cudaGraphAddKernelNode(&graph_node, graph, dependencies, num_dependencies, &launch_params);
-
-					NS_ERROR_LOG_IF(err != cudaSuccess, "%s.", cudaGetErrorString(cudaGetLastError()));
-
-					return graph_node;
-				};
-
-				param_binaries_.resize(param_binaries_.size() + param_bytes);
-
-				std::memcpy(param_binaries_.data() + param_offset_, param_cache, param_bytes);
-
-				nodes_.emplace_back(reinterpret_cast<void*>(func), dep_hash, param_bytes, dep_indices_cache_, create_func);
-
-				is_topo_chg_ = true;
-			}
-
-			param_offset_ += param_bytes;
-
-			return ExecDep{ id_, indicator_++ };
-		}
-	}
-
-	template<typename... Args> NS_NODISCARD auto Graph::launch(KernelFunc<Args...> func, Span<const ExecDep> dependencies, const dim3 & grid_dim, const dim3 & block_dim, unsigned int shared_mem)
-	{
-		return [=, this](Args... args) -> ExecDep { return this->launch_kernel(func, dependencies, grid_dim, block_dim, shared_mem, args...); };
+			return {};
+		};
 	}
 
 	template<typename... Args> NS_NODISCARD auto Graph::launch(KernelFunc<Args...> func, const dim3 & grid_dim, const dim3 & block_dim, unsigned int shared_mem)
 	{
-		return [=, this](Args... args) -> ExecDep { return this->launch_kernel(func, nullptr, grid_dim, block_dim, shared_mem, args...); };
+		return this->launch(func, {}, grid_dim, block_dim, shared_mem);
 	}
 }

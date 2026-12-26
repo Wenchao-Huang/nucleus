@@ -106,7 +106,7 @@ namespace math
 }
 
 
-__global__ void ray_tracing_kernel(dev::Ptr2<ColorRGB> output, dev::Tex2D<float> texture, float t)
+__global__ void ray_tracing_kernel(dev::Span2D<ColorRGB> output, dev::Tex2D<float> texture, float t)
 {
 	//	Pixel coordinate
 	auto px = blockDim.x * blockIdx.x + threadIdx.x;
@@ -229,7 +229,7 @@ int main()
 
 		stream.launch(paint_kernel, { ns::ceil_div(width, block_size), ns::ceil_div(height, block_size) }, { block_size, block_size })(surface, width, 1.0f / height, t, num_pixels);
 		stream.launch(ray_tracing_kernel, { ns::ceil_div(width, block_size), ns::ceil_div(height, block_size) }, { block_size, block_size })(d_pixels, texture, t * 0.2f);
-		stream.memcpy(h_pixels.data(), d_pixels.data(), d_pixels.size());
+		stream.copy(h_pixels.data(), d_pixels.data(), d_pixels.size());
 		stream.sync();
 
 		window.updateImage(h_pixels);

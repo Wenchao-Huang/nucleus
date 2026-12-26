@@ -28,24 +28,45 @@ on:
 
 jobs:
   build-linux:
-    name: Linux (GCC + CUDA 13.2)
-    runs-on: ubuntu-22.04
+    name: Linux (GCC ${{ matrix.gcc }} + CUDA ${{ matrix.cuda }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cuda: "12.0.1"
+            ubuntu: "22.04"
+            gcc: 12
+          - cuda: "13.2.0"
+            ubuntu: "24.04"
+            gcc: 13
     container:
-      image: nvidia/cuda:13.2.0-devel-ubuntu22.04
+      image: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu${{ matrix.ubuntu }}
+
+    env:
+      CXX: /usr/bin/g++-${{ matrix.gcc }}
+      CUDAHOSTCXX: /usr/bin/g++-${{ matrix.gcc }}
 
     steps:
-      - name: Install CMake
-        run: apt-get update && apt-get install -y python3-pip && pip3 install cmake
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends g++-${{ matrix.gcc }} make
+          if [ "${{ matrix.ubuntu }}" = "22.04" ]; then
+            # Jammy's CMake 3.22 lacks the NVCC flag for CUDA C++20.
+            apt-get install -y --no-install-recommends python3-pip
+            python3 -m pip install --no-cache-dir cmake==3.28.4
+          else
+            apt-get install -y --no-install-recommends cmake
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure CMake
-        run: >
-          cmake -B build
-          -DCMAKE_BUILD_TYPE=Release
-          -DNUCLEUS_BUILD_EXAMPLES=OFF
-          -DNUCLEUS_BUILD_TESTS=ON
+      - name: Build and verify Shared
+        id: shared
+        run: cmake -DNUCLEUS_BUILD_SHARED_LIB=ON -P .github/build.cmake
 
-      - name: Build
-        run: cmake --build build --config Release --parallel
+      - name: Build and verify Static
+        if: ${{ !cancelled() && steps.shared.outcome != 'skipped' }}
+        run: cmake -DNUCLEUS_BUILD_SHARED_LIB=OFF -P .github/build.cmake

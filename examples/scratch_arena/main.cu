@@ -58,15 +58,18 @@ struct TemporaryOperation
 	{
 		NS_ASSERT(outputs.size() >= count);
 
+		constexpr size_t index_alignment = 512;
+
 		size_t required_capacity = 0;
 		required_capacity = ns::aligned_end_offset<float>(required_capacity, count);
-		required_capacity = ns::aligned_end_offset<uint32_t>(required_capacity, count);
+		required_capacity = ns::aligned_end_offset<uint32_t>(required_capacity, count, index_alignment);
 
-		arena.reserve(required_capacity);
+		//	Allow for a base address that is not aligned to 512 bytes.
+		arena.reserve(required_capacity + index_alignment - 1);
 		arena.reuse();
 
 		auto values = arena.allocate<float>(count);
-		auto indices = arena.allocate<uint32_t>(count);
+		auto indices = arena.allocate<uint32_t>(count, index_alignment);
 
 		constexpr uint32_t block_size = 128;
 		const auto grid_size = ns::ceil_div(count, block_size);
@@ -98,7 +101,7 @@ int main()
 	operation.execute(stream, arena, outputs, second_count);
 
 	std::vector<float> results(second_count);
-	stream.memcpy(results.data(), outputs.data(), second_count).sync();
+	stream.copy(results, outputs.csubspan(0, second_count)).sync();
 
 	for (size_t i = 0; i < results.size(); i++)
 	{

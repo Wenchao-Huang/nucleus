@@ -22,10 +22,10 @@
 #pragma once
 
 #include "fwd.h"
-#include "buffer.h"
+#include "array.h"
 #include "logger.h"
 #include "runtime.h"
-#include "device_pointer.h"
+#include "dev_mdspan.h"
 
 namespace NS_NAMESPACE
 {
@@ -34,25 +34,34 @@ namespace NS_NAMESPACE
 	*****************************************************************************/
 
 	/**
-	 *	@brief		A 2D array template that provides device-accessible memory management.
+	 *	@brief		Owns a packed 2D array in row-major order.
+	 *	@tparam		Type - Element type.
+	 *	@note		Each dimension must fit in `uint32_t`. Device views borrow the
+	 *				allocation and retain the shape they had when created.
 	 */
-	template<typename Type> class Array2D : public dev::Ptr2<Type>
+	template<typename Type> class Array2D
 	{
 		NS_NONCOPYABLE(Array2D)
 
 	public:
 
-		//!	@brief		Construct an empty array.
-		Array2D() noexcept : dev::Ptr2<Type>(nullptr), buffer_() {}
+		using size_type = size_t;
+		using element_type = Type;
+		using extents_type = dev::DExtents<uint32_t, 2>;
+
+	public:
+
+		//!	@brief		Constructs an empty array.
+		Array2D() noexcept = default;
 
 		//!	@brief		Allocates a 2D array with specified dimensions using the default allocator.
 		explicit Array2D(size_t width, size_t height) : Array2D(Runtime::default_allocator(), width, height) {}
 
 		//!	@brief		Constructs and allocates a 2D array with specified dimensions.
-		explicit Array2D(std::shared_ptr<Allocator> alloctor, size_t width, size_t height) : Array2D() { this->resize(std::move(alloctor), width, height); }
+		explicit Array2D(std::shared_ptr<Allocator> allocator, size_t width, size_t height) { this->resize(std::move(allocator), width, height); }
 
-		//!	@brief		Move constructor. Transfers ownership from another array.
-		Array2D(Array2D && rhs) : dev::Ptr2<Type>(std::exchange(rhs.data_, nullptr), std::exchange(rhs.width_, 0), std::exchange(rhs.height_, 0)),  buffer_(std::move(rhs.buffer_)) {}
+		//!	@brief		Transfers the allocation and shape, leaving the source empty.
+		Array2D(Array2D && rhs) noexcept : array_(std::move(rhs.array_)), extents_(std::exchange(rhs.extents_, {})) {}
 
 	public:
 
@@ -67,29 +76,16 @@ namespace NS_NAMESPACE
 		{
 			NS_ASSERT_LOG_IF(allocator == nullptr, "Empty allocator!");
 
-			if ((this->allocator() != allocator) || (this->size() != width * height))
-			{
-				buffer_ = Buffer(std::move(allocator), sizeof(Type) * width * height);
+			array_.reallocate(std::move(allocator), width * height);
 
-				dev::Ptr2<Type>::data_ = reinterpret_cast<Type*>(buffer_.data());
-
-				dev::Ptr2<Type>::height_ = static_cast<uint32_t>(height);
-
-				dev::Ptr2<Type>::width_ = static_cast<uint32_t>(width);
-			}
-			else if ((this->width() != width) || (this->height() != height))
-			{
-				dev::Ptr2<Type>::height_ = static_cast<uint32_t>(height);
-
-				dev::Ptr2<Type>::width_ = static_cast<uint32_t>(width);
-			}
+			extents_ = extents_type(height, width);
 		}
 
 
 		/**
-		 *	@brief		Resizes the array maintaining default allocator.
-		 *	@param[in]	width - New column count
-		 *	@param[in]	height - New row count
+		 *	@brief		Resizes the array using the default allocator.
+		 *	@param[in]	width - New column count.
+		 *	@param[in]	height - New row count.
 		 *	@note		If the size changes, existing data will be lost.
 		 */
 		void resize(size_t width, size_t height)
@@ -98,14 +94,14 @@ namespace NS_NAMESPACE
 
 			NS_ASSERT_LOG_IF(!allocator, "No default allocator!");
 
-			this->resize(allocator, width, height);
+			this->resize(std::move(allocator), width, height);
 		}
 
 
 		/**
 		 *	@brief		Changes array dimensions without reallocation.
-		 *	@param[in]	width - New column count
-		 *	@param[in]	height - New row count
+		 *	@param[in]	width - New column count.
+		 *	@param[in]	height - New row count.
 		 */
 		void reshape(size_t width, size_t height)
 		{
@@ -113,65 +109,44 @@ namespace NS_NAMESPACE
 
 			if (this->size() == width * height)
 			{
-				dev::Ptr2<Type>::height_ = static_cast<uint32_t>(height);
-
-				dev::Ptr2<Type>::width_ = static_cast<uint32_t>(width);
+				extents_ = extents_type(height, width);
 			}
 		}
 
 
 		/**
-		 *	@brief		Gets the allocator associated with.
+		 *	@brief		Transfers the allocation to a flat array and resets all dimensions.
 		 */
-		const std::shared_ptr<Allocator> & allocator() const
+		Array<Type> release_array() noexcept
 		{
-			return buffer_.allocator();
+			extents_ = {};
+
+			return std::move(array_);
 		}
 
 
 		/**
-		 *	@brief		Releases the ownership of the internal buffer and returns it.
-		 *	@note		After this call, the Array2D will be in an empty state.
+		 *	@brief		Transfers the allocation and shape, leaving the source empty.
 		 */
-		Buffer release_buffer()
+		Array2D & operator=(Array2D && rhs) noexcept
 		{
-			dev::Ptr2<Type>::width_ = 0;
-
-			dev::Ptr2<Type>::height_ = 0;
-
-			dev::Ptr2<Type>::data_ = nullptr;
-
-			return std::exchange(buffer_, Buffer());
+			if (this != &rhs)
+			{
+				array_ = std::move(rhs.array_);
+				extents_ = std::exchange(rhs.extents_, {});
+			}
+			return *this;
 		}
 
 
 		/**
-		 *	@brief		Move assignment operator.
-		 */
-		void operator=(Array2D && rhs) noexcept
-		{
-			dev::Ptr2<Type>::data_ = std::exchange(rhs.data_, nullptr);
-
-			dev::Ptr2<Type>::height_ = std::exchange(rhs.height_, 0);
-
-			dev::Ptr2<Type>::width_ = std::exchange(rhs.width_, 0);
-
-			buffer_ = std::move(rhs.buffer_);
-		}
-
-
-		/**
-		 *	@brief		Swaps the contents.
+		 *	@brief		Swaps the allocations and shapes of two arrays.
 		 */
 		void swap(Array2D & rhs) noexcept
 		{
-			std::swap(dev::Ptr2<Type>::height_, rhs.height_);
+			array_.swap(rhs.array_);
 
-			std::swap(dev::Ptr2<Type>::width_, rhs.width_);
-
-			std::swap(dev::Ptr2<Type>::data_, rhs.data_);
-
-			std::swap(buffer_, rhs.buffer_);
+			std::swap(extents_, rhs.extents_);
 		}
 
 
@@ -180,34 +155,136 @@ namespace NS_NAMESPACE
 		 */
 		void clear() noexcept
 		{
-			if (buffer_)
-			{
-				dev::Ptr2<Type>::data_ = nullptr;
+			array_.release();
 
-				dev::Ptr2<Type>::height_ = 0;
-				
-				dev::Ptr2<Type>::width_ = 0;
+			extents_ = {};
+		}
 
-				buffer_ = Buffer();
-			}
+	public:	// Views.
+
+		/**
+		 *	@brief		Returns a read-only span over the current 2D allocation.
+		 * 	@note		Any static extents must match the current shape.
+		 */
+		template<size_t Width = dynamic_extent, size_t Height = dynamic_extent>
+		dev::Span2D<const Type, Width, Height> cspan() const noexcept { return dev::Span2D<const Type, Width, Height>(*this); }
+
+
+		/**
+		 *	@brief		Returns a writable span over the current 2D allocation.
+		 * 	@note		Any static extents must match the current shape.
+		 */
+		template<size_t Width = dynamic_extent, size_t Height = dynamic_extent>
+		dev::Span2D<Type, Width, Height> span() noexcept { return dev::Span2D<Type, Width, Height>(*this); }
+
+
+		/**
+		 *	@brief		Returns a read-only span when accessed through a const array.
+		 */
+		template<size_t Width = dynamic_extent, size_t Height = dynamic_extent>
+		dev::Span2D<const Type, Width, Height> span() const noexcept { return this->cspan<Width, Height>(); }
+
+		/**
+		 *	@brief		Returns a read-only rectangle starting at `(x, y)` with the array's strides.
+		 *	@param[in]	sizes - Dynamic sizes or all sizes in width, height order.
+		 */
+		template<size_t Width = dynamic_extent, size_t Height = dynamic_extent, typename... Sizes>
+		auto csubspan(size_t x, size_t y, Sizes... sizes) const noexcept
+		{
+			return this->cspan().template subspan<Width, Height>(x, y, sizes...);
+		}
+
+
+		//!	@brief		Returns a read-only rectangle when accessed through a const array.
+		template<size_t Width = dynamic_extent, size_t Height = dynamic_extent, typename... Sizes>
+		auto subspan(size_t x, size_t y, Sizes... sizes) const noexcept
+		{
+			return this->csubspan<Width, Height>(x, y, sizes...);
 		}
 
 
 		/**
-		 *	@brief		Return constant version of device pointer.
-		 *	@note		Provides an explicit method to get device pointer.
+		 *	@brief		Returns a writable rectangle starting at `(x, y)` with the array's strides.
+		 *	@param[in]	sizes - Dynamic sizes or all sizes in width, height order.
 		 */
-		dev::Ptr2<const Type> ptr() const { return *this; }
+		template<size_t Width = dynamic_extent, size_t Height = dynamic_extent, typename... Sizes>
+		auto subspan(size_t x, size_t y, Sizes... sizes) noexcept
+		{
+			return this->span().template subspan<Width, Height>(x, y, sizes...);
+		}
 
 
 		/**
-		 *	@brief		Returns device pointer.
-		 *	@note		Provides an explicit method to get device pointer.
+		 *	@brief		Returns a read-only row-major view indexed by `(y, x)`.
+		 *	@note		The view borrows the allocation and retains the current shape.
 		 */
-		dev::Ptr2<Type> ptr() { return *this; }
+		dev::MDSpan<const Type, dev::DExtents<size_t, 2>> mdspan() const noexcept { return this->cspan(); }
+
+
+		/**
+		 *	@brief		Returns a writable row-major view indexed by `(y, x)`.
+		 *	@note		The view borrows the allocation and retains the current shape.
+		 */
+		dev::MDSpan<Type, dev::DExtents<size_t, 2>> mdspan() noexcept { return this->span(); }
+
+	public:	// Observers.
+
+		//!	@brief		Checks if the array is empty.
+		bool empty() const noexcept { return array_.empty(); }
+
+		//!	@brief		Returns the number of elements.
+		size_type size() const noexcept { return array_.size(); }
+
+		//!	@brief		Returns the byte count used for packed transfers.
+		size_type bytes() const noexcept { return this->size_bytes(); }
+
+		//!	@brief		Returns the size of the allocation in bytes.
+		size_type size_bytes() const noexcept { return array_.size_bytes(); }
+
+		//!	@brief		Returns the row pitch in bytes.
+		size_type pitch() const noexcept { return sizeof(Type) * this->width(); }
+
+		//!	@brief		Returns the number of elements in each row.
+		uint32_t width() const noexcept { return extents_.extent(1); }
+
+		//!	@brief		Returns the number of rows.
+		uint32_t height() const noexcept { return extents_.extent(0); }
+
+		//!	@brief		Returns the shape in `(y, x)` order.
+		const extents_type & extents() const noexcept { return extents_; }
+
+		//!	@brief		Returns the size of dimension \p dim.
+		size_type extent(size_t dim) const noexcept { return extents_.extent(dim); }
+
+		//!	@brief		Returns the stride of dimension \p dim in elements.
+		size_type stride(size_t dim) const noexcept { return this->cspan().stride(dim); }
+
+		//!	@brief		Returns the allocator associated with the storage.
+		const std::shared_ptr<Allocator> & allocator() const noexcept { return array_.allocator(); }
+
+		//!	@brief		Returns a constant pointer to the underlying memory.
+		const Type * data() const noexcept { return array_.data(); }
+
+		//!	@brief		Returns a mutable pointer to the underlying memory.
+		Type * data() noexcept { return array_.data(); }
+
+	public:	// Element access.
+
+		//!	@brief		Returns a writable view of row \p y.
+		dev::Span<Type> operator[](size_t y) noexcept { return this->span()[y]; }
+
+		//!	@brief		Returns a read-only view of row \p y.
+		dev::Span<const Type> operator[](size_t y) const noexcept { return this->cspan()[y]; }
+
+		//!	@brief		Returns a const reference to the element at `(y, x)`.
+		const Type & operator()(size_t y, size_t x) const noexcept { return this->cspan()(y, x); }
+
+		//!	@brief		Returns a mutable reference to the element at `(y, x)`.
+		Type & operator()(size_t y, size_t x) noexcept { return this->span()(y, x); }
 
 	private:
 
-		Buffer		buffer_;
+		Array<Type>			array_;
+		extents_type		extents_;
 	};
 }

@@ -149,7 +149,7 @@ Stream & Stream::memcpy_linear(void * dst, size_t dst_pitch, size_t dst_height, 
 }
 
 
-Stream & Stream::memcpy_linear_image(void * dst, size_t dst_pitch, size_t dst_height, ImageAccessor<void> src_img, size_t width, size_t height, size_t depth)
+Stream & Stream::memcpy_linear_image(void * dst, size_t dst_pitch, size_t dst_height, ImagePtr<const void> src_img, size_t width, size_t height, size_t depth)
 {
 	this->acquire_device_context();
 
@@ -175,7 +175,7 @@ Stream & Stream::memcpy_linear_image(void * dst, size_t dst_pitch, size_t dst_he
 }
 
 
-Stream & Stream::memcpy_image_linear(ImageAccessor<void> dst_img, const void * src, size_t src_pitch, size_t src_height, size_t width, size_t height, size_t depth)
+Stream & Stream::memcpy_image_linear(ImagePtr<void> dst_img, const void * src, size_t src_pitch, size_t src_height, size_t width, size_t height, size_t depth)
 {
 	this->acquire_device_context();
 
@@ -201,7 +201,7 @@ Stream & Stream::memcpy_image_linear(ImageAccessor<void> dst_img, const void * s
 }
 
 
-Stream & Stream::memcpy_image(ImageAccessor<void> dst_img, ImageAccessor<void> src_img, size_t width, size_t height, size_t depth)
+Stream & Stream::memcpy_image(ImagePtr<void> dst_img, ImagePtr<const void> src_img, size_t width, size_t height, size_t depth)
 {
 	this->acquire_device_context();
 
@@ -214,44 +214,6 @@ Stream & Stream::memcpy_image(ImageAccessor<void> dst_img, ImageAccessor<void> s
 	mempcy_params.kind = cudaMemcpyDefault;
 
 	cudaError_t err = cudaMemcpy3DAsync(&mempcy_params, stream_);
-
-	if (err != cudaSuccess)
-	{
-		throw static_cast<ErrorCode>(err);
-	}
-	else if (force_sync_)
-	{
-		this->sync();
-	}
-
-	return *this;
-}
-
-
-Stream & Stream::memcpy_to_symbol_impl(void * symbol, size_t offset, const void * src, size_t count)
-{
-	this->acquire_device_context();
-
-	cudaError_t err = cudaMemcpyToSymbolAsync(symbol, src, count, offset, cudaMemcpyHostToDevice, stream_);
-
-	if (err != cudaSuccess)
-	{
-		throw static_cast<ErrorCode>(err);
-	}
-	else if (force_sync_)
-	{
-		this->sync();
-	}
-
-	return *this;
-}
-
-
-Stream & Stream::memcpy_from_symbol_impl(void * dst, const void * symbol, size_t offset, size_t count)
-{
-	this->acquire_device_context();
-
-	cudaError_t err = cudaMemcpyFromSymbolAsync(dst, symbol, count, offset, cudaMemcpyDeviceToHost, stream_);
 
 	if (err != cudaSuccess)
 	{

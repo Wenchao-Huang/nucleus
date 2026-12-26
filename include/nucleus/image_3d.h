@@ -1,4 +1,4 @@
-/**
+﻿/**
  *	Copyright (c) 2025 Wenchao Huang <physhuangwenchao@gmail.com>
  *
  *	Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -118,7 +118,7 @@ namespace NS_NAMESPACE
 		 *	@param[in]	depth - Depth of the image.
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit Image3D(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t height, size_t depth) : Image3D<void>(std::move(allocator), FormatOf<Type>::value, width, height, depth) {}
+		explicit Image3D(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t height, size_t depth) : Image3D<void>(std::move(allocator), format_of_v<Type>, width, height, depth) {}
 
 	protected:
 
@@ -127,11 +127,17 @@ namespace NS_NAMESPACE
 
 	public:
 
-		//!	@brief		Returns accessor to the data.
-		ImageAccessor<Type> data() const { return ImageAccessor<Type>{ image_ }; }
-
 		//!	@brief		Return the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
+
+		//!	@brief		Returns a writable image pointer at the image origin.
+		ImagePtr<Type> data() noexcept { return ImagePtr<Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer at the image origin.
+		ImagePtr<const Type> data() const noexcept { return ImagePtr<const Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer even for a writable image.
+		ImagePtr<const Type> cdata() const noexcept { return data(); }
 	};
 
 	/*****************************************************************************
@@ -178,7 +184,7 @@ namespace NS_NAMESPACE
 	public:
 
 		//!	@brief		Return the specified level.
-		Image3D<void> level(size_t i) const { return Image3D<void>(mipmaps_[i]); }
+		Image3D<void> level(size_t i) const { return Image3D<void>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the height of the image.
 		uint32_t height() const { return extent_.height; }
@@ -225,14 +231,14 @@ namespace NS_NAMESPACE
 		 *	@param[in]	num_levels - Number of mipmap levels to allocated, is clamped to the range [1, 1 + floor(log2(max(width, height, depth)))].
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit Image3DLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t height, size_t depth, unsigned int num_levels) : Image3DLod<void>(std::move(allocator), FormatOf<Type>::value, width, height, depth, num_levels) {}
+		explicit Image3DLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t height, size_t depth, unsigned int num_levels) : Image3DLod<void>(std::move(allocator), format_of_v<Type>, width, height, depth, num_levels) {}
 
 	public:
 
 		//!	@brief		Return the specified level.
-		Image3D<Type> level(size_t i) const { return Image3D<Type>(mipmaps_[i]); }
+		Image3D<Type> level(size_t i) const { return Image3D<Type>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
 	};
 }

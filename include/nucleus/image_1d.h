@@ -1,4 +1,4 @@
-/**
+﻿/**
  *	Copyright (c) 2025 Wenchao Huang <physhuangwenchao@gmail.com>
  *
  *	Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -98,7 +98,7 @@ namespace NS_NAMESPACE
 		 *	@param[in]	allocator - Pointer to the associated allocator.
 		 *	@param[in]	width - Width of the image.
 		 */
-		explicit Image1D(std::shared_ptr<DeviceAllocator> allocator, size_t width) : Image1D<void>(std::move(allocator), FormatOf<Type>::value, width) {}
+		explicit Image1D(std::shared_ptr<DeviceAllocator> allocator, size_t width) : Image1D<void>(std::move(allocator), format_of_v<Type>, width) {}
 
 	protected:
 
@@ -107,11 +107,17 @@ namespace NS_NAMESPACE
 
 	public:
 
-		//!	@brief		Returns accessor to the data.
-		ImageAccessor<Type> data() const { return ImageAccessor<Type>{ image_ }; }
-
 		//!	@brief		Returns the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
+
+		//!	@brief		Returns a writable image pointer at the image origin.
+		ImagePtr<Type> data() noexcept { return ImagePtr<Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer at the image origin.
+		ImagePtr<const Type> data() const noexcept { return ImagePtr<const Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer even for a writable image.
+		ImagePtr<const Type> cdata() const noexcept { return data(); }
 	};
 
 	/*****************************************************************************
@@ -195,7 +201,7 @@ namespace NS_NAMESPACE
 		 *	@param[in]	width - Width of the image.
 		 *	@param[in]	num_layers - Number of layers.
 		 */
-		explicit Image1DLayered(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers) : Image1DLayered<void>(std::move(allocator), FormatOf<Type>::value, width, num_layers) {}
+		explicit Image1DLayered(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers) : Image1DLayered<void>(std::move(allocator), format_of_v<Type>, width, num_layers) {}
 	
 	protected:
 
@@ -204,11 +210,17 @@ namespace NS_NAMESPACE
 
 	public:
 
-		//!	@brief		Returns accessor to the data.
-		ImageAccessor<Type> data() const { return ImageAccessor<Type>{ image_ }; }
-
 		//!	@brief		Returns the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
+
+		//!	@brief		Returns a writable image pointer at the image origin.
+		ImagePtr<Type> data() noexcept { return ImagePtr<Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer at the image origin.
+		ImagePtr<const Type> data() const noexcept { return ImagePtr<const Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer even for a writable image.
+		ImagePtr<const Type> cdata() const noexcept { return data(); }
 	};
 
 	/*****************************************************************************
@@ -251,7 +263,7 @@ namespace NS_NAMESPACE
 	public:
 
 		//!	@brief		Return the specified level.
-		Image1D<void> level(size_t i) const { return Image1D<void>(mipmaps_[i]); }
+		Image1D<void> level(size_t i) const { return Image1D<void>(ImageLod::level(i)); }
 	};
 
 	/*****************************************************************************
@@ -288,15 +300,15 @@ namespace NS_NAMESPACE
 		 *	@param[in]	num_levels - Number of mipmap levels to allocated, is clamped to the range [1, 1 + floor(log2(width))].
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit Image1DLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, unsigned int num_levels) : Image1DLod<void>(std::move(allocator), FormatOf<Type>::value, width, num_levels) {}
+		explicit Image1DLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, unsigned int num_levels) : Image1DLod<void>(std::move(allocator), format_of_v<Type>, width, num_levels) {}
 
 	public:
 
 		//!	@brief		Return the specified level.
-		Image1D<Type> level(size_t i) const { return Image1D<Type>(mipmaps_[i]); }
+		Image1D<Type> level(size_t i) const { return Image1D<Type>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
 	};
 
 	/*****************************************************************************
@@ -342,7 +354,7 @@ namespace NS_NAMESPACE
 	public:
 
 		//!	@brief		Return the specified level.
-		Image1DLayered<void> level(size_t i) const { return Image1DLayered<void>(mipmaps_[i]); }
+		Image1DLayered<void> level(size_t i) const { return Image1DLayered<void>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the number of layers.
 		uint32_t num_layers() const { return extent_.depth; }
@@ -384,14 +396,14 @@ namespace NS_NAMESPACE
 		 *	@param[in]	num_levels - Number of mipmap levels to allocated, is clamped to the range [1, 1 + floor(log2(width))].
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit Image1DLayeredLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers, unsigned int num_levels) : Image1DLayeredLod<void>(std::move(allocator), FormatOf<Type>::value, width, num_layers, num_levels) {}
+		explicit Image1DLayeredLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers, unsigned int num_levels) : Image1DLayeredLod<void>(std::move(allocator), format_of_v<Type>, width, num_layers, num_levels) {}
 
 	public:
 
 		//!	@brief		Return the specified level.
-		Image1DLayered<Type> level(size_t i) const { return Image1DLayered<Type>(mipmaps_[i]); }
+		Image1DLayered<Type> level(size_t i) const { return Image1DLayered<Type>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
 	};
 }

@@ -1,4 +1,4 @@
-/**
+﻿/**
  *	Copyright (c) 2025 Wenchao Huang <physhuangwenchao@gmail.com>
  *
  *	Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -35,6 +35,7 @@
 	typedef struct CUevent_st *					cudaEvent_t;
 	typedef struct CUgraph_st *					cudaGraph_t;
 	typedef struct CUstream_st *				cudaStream_t;
+	typedef struct CUmemPoolHandle_st *			cudaMemPool_t;
 	typedef struct CUgraphNode_st *				cudaGraphNode_t;
 	typedef struct CUgraphExec_st *				cudaGraphExec_t;
 	typedef struct cudaMipmappedArray *			cudaMipmappedArray_t;
@@ -46,12 +47,12 @@ namespace NS_NAMESPACE
 {
 	class Event;
 	class Graph;
-	class Buffer;
 	class Stream;
 	class Device;
 	class Runtime;
 	class EventRef;
 	class Allocator;
+	class MemoryPool;
 	class TimedEvent;
 	class ScopedTimer;
 	class ScratchArena;
@@ -70,12 +71,18 @@ namespace NS_NAMESPACE
 	//!	shortcuts for unsigned char and unsigned char pointer types (same as `std::byte`).
 	using byte = unsigned char;
 
+	//!	@brief		A special value indicating that the extent of a span is dynamic.
+	inline constexpr size_t dynamic_extent = static_cast<size_t>(-1);
+
+	//!	@brief		Short form of `dynamic_extent` for mixed static and dynamic dimensions.
+	inline constexpr size_t dyn = dynamic_extent;
+
 	//	For device objects.
 	namespace dev
 	{
-		template<typename Type> struct Ptr;
-		template<typename Type> struct Ptr2;
-		template<typename Type> struct Ptr3;
+		template<typename Type, size_t Extent = dynamic_extent> class Span;
+		template<typename Type, size_t Width = dynamic_extent, size_t Height = dynamic_extent> class Span2D;
+		template<typename Type, size_t Width = dynamic_extent, size_t Height = dynamic_extent, size_t Depth = dynamic_extent> class Span3D;
 
 		template<typename Type> struct Surf1D;
 		template<typename Type> struct Surf2D;
@@ -104,10 +111,6 @@ namespace NS_NAMESPACE
 	template<typename Type> class Array;
 	template<typename Type> class Array2D;
 	template<typename Type> class Array3D;
-
-	template<typename Type> class BufferSlice;
-	template<typename Type> class BufferSlice2D;
-	template<typename Type> class BufferSlice3D;
 
 	template<typename Type> class Image1D;
 	template<typename Type> class Image2D;
@@ -149,7 +152,7 @@ namespace NS_NAMESPACE
 	template<typename Type> using Texture2DLayeredLod		= Texture<Image2DLayeredLod, dev::Tex2DLayeredLod, Type>;
 	template<typename Type> using TextureCubeLayeredLod		= Texture<ImageCubeLayeredLod, dev::TexCubeLayeredLod, Type>;
 
-	template<typename Type> struct ImageAccessor;
+	template<typename Type> struct ImagePtr;
 	template<typename... Args> using KernelFunc = void(*)(Args...);
 
 	using AllocPtr			= std::shared_ptr<Allocator>;
@@ -157,8 +160,10 @@ namespace NS_NAMESPACE
 	using DevAllocPtr		= std::shared_ptr<DeviceAllocator>;
 
 	//!	Trait to check if two types are binary compatible in terms of size and alignment.
-	template<typename Type1, typename Type2> struct BinaryCompatible
+	template<typename Type1, typename Type2> struct is_binary_compatible
 	{
 		static constexpr bool value = (sizeof(Type1) == sizeof(Type2)) && (alignof(Type1) == alignof(Type2));
 	};
+
+	template<typename Type1, typename Type2> inline constexpr bool is_binary_compatible_v = is_binary_compatible<Type1, Type2>::value;
 }

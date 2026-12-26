@@ -1,4 +1,4 @@
-/**
+﻿/**
  *	Copyright (c) 2025 Wenchao Huang <physhuangwenchao@gmail.com>
  *
  *	Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -104,7 +104,7 @@ namespace NS_NAMESPACE
 		 *	@param[in]	num_layers - Layers of the image, is clamped down to 1.
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit ImageCube(std::shared_ptr<DeviceAllocator> allocator, size_t width) : ImageCube<void>(std::move(allocator), FormatOf<Type>::value, width) {}
+		explicit ImageCube(std::shared_ptr<DeviceAllocator> allocator, size_t width) : ImageCube<void>(std::move(allocator), format_of_v<Type>, width) {}
 
 	protected:
 
@@ -113,11 +113,17 @@ namespace NS_NAMESPACE
 
 	public:
 
-		//!	@brief		Returns accessor to the data.
-		ImageAccessor<Type> data() const { return ImageAccessor<Type>{ image_ }; }
-
 		//!	@brief		Return the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
+
+		//!	@brief		Returns a writable image pointer at the image origin.
+		ImagePtr<Type> data() noexcept { return ImagePtr<Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer at the image origin.
+		ImagePtr<const Type> data() const noexcept { return ImagePtr<const Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer even for a writable image.
+		ImagePtr<const Type> cdata() const noexcept { return data(); }
 	};
 
 	/*****************************************************************************
@@ -205,7 +211,7 @@ namespace NS_NAMESPACE
 		 *	@param[in]	num_layers - Layers of the image, is clamped down to 1.
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit ImageCubeLayered(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers) : ImageCubeLayered<void>(std::move(allocator), FormatOf<Type>::value, width, num_layers) {}
+		explicit ImageCubeLayered(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers) : ImageCubeLayered<void>(std::move(allocator), format_of_v<Type>, width, num_layers) {}
 
 	protected:
 
@@ -214,11 +220,17 @@ namespace NS_NAMESPACE
 
 	public:
 
-		//!	@brief		Returns accessor to the data.
-		ImageAccessor<Type> data() const { return ImageAccessor<Type>{ image_ }; }
-
 		//!	@brief		Return the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
+
+		//!	@brief		Returns a writable image pointer at the image origin.
+		ImagePtr<Type> data() noexcept { return ImagePtr<Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer at the image origin.
+		ImagePtr<const Type> data() const noexcept { return ImagePtr<const Type>{ image_ }; }
+
+		//!	@brief		Returns a read-only image pointer even for a writable image.
+		ImagePtr<const Type> cdata() const noexcept { return data(); }
 	};
 
 	/*****************************************************************************
@@ -262,7 +274,7 @@ namespace NS_NAMESPACE
 	public:
 
 		//!	@brief		Return the specified level.
-		ImageCube<void> level(size_t i) const { return ImageCube<void>(mipmaps_[i]); }
+		ImageCube<void> level(size_t i) const { return ImageCube<void>(ImageLod::level(i)); }
 	};
 
 	/*****************************************************************************
@@ -299,15 +311,15 @@ namespace NS_NAMESPACE
 		 *	@param[in]	num_levels - Number of mipmap levels to allocated, is clamped to the range [1, 1 + floor(log2(width))].
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit ImageCubeLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, unsigned int num_levels) : ImageCubeLod<void>(std::move(allocator), FormatOf<Type>::value, width, num_levels) {}
+		explicit ImageCubeLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, unsigned int num_levels) : ImageCubeLod<void>(std::move(allocator), format_of_v<Type>, width, num_levels) {}
 
 	public:
 
 		//!	@brief		Return the specified level.
-		ImageCube<Type> level(size_t i) const { return ImageCube<Type>(mipmaps_[i]); }
+		ImageCube<Type> level(size_t i) const { return ImageCube<Type>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
 	};
 
 	/*****************************************************************************
@@ -353,7 +365,7 @@ namespace NS_NAMESPACE
 	public:
 
 		//!	@brief		Return the specified level.
-		ImageCubeLayered<void> level(size_t i) const { return ImageCubeLayered<void>(mipmaps_[i]); }
+		ImageCubeLayered<void> level(size_t i) const { return ImageCubeLayered<void>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the number of layers.
 		uint32_t num_layers() const { return extent_.depth / 6; }
@@ -395,14 +407,14 @@ namespace NS_NAMESPACE
 		 *	@param[in]	num_levels - Number of mipmap levels to allocated, is clamped to the range [1, 1 + floor(log2(width))].
 		 *	@throw		cudaError_t - In case of failure.
 		 */
-		explicit ImageCubeLayeredLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers, unsigned int num_levels) : ImageCubeLayeredLod<void>(std::move(allocator), FormatOf<Type>::value, width, num_layers, num_levels) {}
+		explicit ImageCubeLayeredLod(std::shared_ptr<DeviceAllocator> allocator, size_t width, size_t num_layers, unsigned int num_levels) : ImageCubeLayeredLod<void>(std::move(allocator), format_of_v<Type>, width, num_layers, num_levels) {}
 
 	public:
 
 		//!	@brief		Return the specified level.
-		ImageCubeLayered<Type> level(size_t i) const { return ImageCubeLayered<Type>(mipmaps_[i]); }
+		ImageCubeLayered<Type> level(size_t i) const { return ImageCubeLayered<Type>(ImageLod::level(i)); }
 
 		//!	@brief		Returns the texel format of the image at compile time.
-		static constexpr Format format() { return FormatOf<Type>::value; }
+		static constexpr Format format() { return format_of_v<Type>; }
 	};
 }
